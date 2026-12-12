@@ -57,8 +57,8 @@ async def render_gamepasses_shop(target: Union[Message, CallbackQuery], uid: int
         nav.append(btn_cb("Вперёд ➡️", f"gp:p:{page + 1}"))
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold(f"🎫 GAMEPASS SHOP ({len(owned)}/{len(GP_KEYS)} куплено)")),
-        blk_paragraph(f"Ваш баланс: {fmt_num(u['diamonds'])} 💎 Diamonds • Оплата доступна за ⭐ Telegram Stars ИЛИ 💎!"),
+        blk_paragraph(rt_bold(f"🎫 Геймпассы ({len(owned)}/{len(GP_KEYS)})")),
+        blk_paragraph(f"Баланс: {fmt_num(u['diamonds'])} 💎 | Оплата за ⭐ Stars или 💎"),
         blk_table(t_rows, headers=["Геймпасс", "Цена (⭐ / 💎)"]),
         *btn_rows,
         blk_buttons(nav),
@@ -84,7 +84,7 @@ async def render_gamepass_detail(target: Union[Message, CallbackQuery], uid: int
         [rt_bold("📋 Условие"), ("✅ Выполнено" if req_ok else f"🔒 {req_lbl}")],
         [rt_bold("⭐ Цена (Stars)"), f"{m['stars']} ⭐ Telegram Stars"],
         [rt_bold("💎 Цена (Gems)"), f"{fmt_num(m['gems'])} 💎 (у вас: {fmt_num(u['diamonds'])}💎)"],
-        [rt_bold("Статус"), "✅ АКТИВИРОВАН НАВСЕГДА" if is_o else "⚪️ Не куплен"],
+        [rt_bold("Статус"), "Куплен" if is_o else "Не куплен"],
     ]
 
     blocks: List[Dict[str, Any]] = [
@@ -166,7 +166,7 @@ async def cb_gp_buy_gems(cb: CallbackQuery) -> None:
     await db.add_currency(uid, diamonds=-cost)
     await db.grant_gamepass(uid, gk)
     await sync_team_power_cache(uid)
-    await cb.answer(f"🎉 Куплено: {m['ico']} {m['name']} навсегда!", show_alert=True)
+    await cb.answer(f"Куплено: {m['name']}", show_alert=True)
     await render_gamepass_detail(cb, uid, gk, int(p_s))
 
 
@@ -193,7 +193,7 @@ async def cb_gp_buy_stars(cb: CallbackQuery, bot: Bot) -> None:
         await bot.send_invoice(
             chat_id=cb.message.chat.id,
             title=f"{m['ico']} {m['name']} (PSX Gamepass)",
-            description=f"{m['desc']} • Выдаётся навсегда сразу после оплаты.",
+            description=m["desc"],
             payload=f"gp:{gk}:{uid}",
             provider_token="",
             currency="XTR",
@@ -238,7 +238,7 @@ async def on_gp_successful_payment(m: Message) -> None:
     await sync_team_power_cache(uid)
     await db.log_admin(uid, f"Купил Gamepass {meta['name']} за {sp.total_amount} ⭐ Stars")
     await send_rich_screen(m, [
-        blk_paragraph(rt_bold(f"🎉⭐ ОПЛАТА ПРОШЛА! {meta['ico']} {meta['name']} АКТИВИРОВАН!")),
+        blk_paragraph(rt_bold(f"Геймпасс {meta['name']} активирован")),
         blk_table([
             [rt_bold("🎫 Геймпасс"), f"{meta['ico']} {meta['name']}"],
             [rt_bold("📝 Эффект"), meta["desc"]],

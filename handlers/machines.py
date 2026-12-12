@@ -38,13 +38,13 @@ async def render_machines_hub(target: Union[Message, CallbackQuery], uid: int) -
     fant_on = int(u.get("fantasy_unlocked") or 0) == 1
 
     blocks = [
-        blk_paragraph(rt_bold("🏭 МАШИНЫ SPAWN & FANTASY WORLD")),
+        blk_paragraph(rt_bold("🏭 Машины")),
         blk_paragraph(f"Баланс: {fmt_num(u['diamonds'])} 💎 Diamonds" + (" • 📡 Teleport: все машины открыты!" if tp else "")),
         blk_table([
-            [rt_bold("🌟 Golden Machine"), "Shop", "✅ Доступна (×3 силы)"],
+            [rt_bold("Golden Machine"), "Shop", "Доступна (x2.2)"],
             [rt_bold("⬆️ Upgrades"), "🌲 Forest", "✅ Доступна" if ("forest" in unlocked or tp) else "🔒 Forest / 📡 TP"],
             [rt_bold("🧬 Fusing Machine"), "🏖 Beach", "✅ Доступна" + (" (-50%)" if tp else "") if ("beach" in unlocked or tp) else "🔒 Beach / 📡 TP"],
-            [rt_bold("🌈 Rainbow Machine"), "⛏ Mine", "✅ Доступна (×7 силы)" if ("mine" in unlocked or tp) else "🔒 Mine / 📡 TP"],
+            [rt_bold("Rainbow Machine"), "Mine", "Доступна (x4.5)" if ("mine" in unlocked or tp) else "🔒 Mine"],
             [rt_bold("🔮 Enchanting Circle"), "✨ Fantasy", "✅ 13 чар + Авторолл" if (fant_on or tp) else "🔒 Fantasy / 📡 TP"],
         ], headers=["Машина", "Локация", "Статус"]),
         blk_buttons([
@@ -69,11 +69,11 @@ async def render_tier_machine_picker(target: Union[Message, CallbackQuery], uid:
         if p["tier"] == from_tier and int(p["equipped"]) == 0 and int(p["is_locked"]) == 0
     ]
     cnt_map = Counter(p["pet_id"] for p in free)
-    title = "🌟 GOLDEN MACHINE (Shop)" if from_tier == "normal" else "🌈 RAINBOW MACHINE (Mine)"
+    title = "Golden Machine" if from_tier == "normal" else "Rainbow Machine"
     desc = (
-        "1–6 свободных обычных копий (13%..100%) ➔ 🌟 Golden (×3 силы)!"
+        "1-6 одинаковых копий (13%..100%) -> Golden (x2.2)"
         if from_tier == "normal"
-        else "1–6 свободных Golden копий (13%..100%) ➔ 🌈 Rainbow (×7 силы)!"
+        else "1-6 одинаковых Golden копий (13%..100%) -> Rainbow (x4.5)"
     )
 
     t_rows = []
@@ -149,7 +149,7 @@ async def render_fusing_screen(target: Union[Message, CallbackQuery], uid: int) 
     c12 = max(100, (250 * 12) // 2) if tp else 250 * 12
 
     blocks = [
-        blk_paragraph(rt_bold("🧬 FUSING MACHINE (🏖 Beach)")),
+        blk_paragraph(rt_bold("Fusing Machine")),
         blk_paragraph(f"Сливает самых слабых свободных петов (доступно: {free_cnt} шт.) в 1 более сильного!" + (" 📡 Скидка -50%!" if tp else "")),
         blk_table([
             [rt_bold("3 пета"), "Сила ~x2.5", f"{fmt_num(c3)} 💎"],
@@ -215,8 +215,8 @@ async def render_enchant_picker(target: Union[Message, CallbackQuery], uid: int,
         nav.append(btn_cb("➡️", f"mch:ench:{page + 1}"))
 
     blocks = [
-        blk_paragraph(rt_bold(f"🔮 ENCHANTING CIRCLE — {fmt_num(u['diamonds'])} 💎 (1 крутка: {fmt_num(cost)}💎)")),
-        blk_paragraph(rt_italic("Выберите питомца для зачарования (можно крутить по 1 или автороллить до [UNIQUE]!).")),
+        blk_paragraph(rt_bold(f"Enchanting Circle ({fmt_num(u['diamonds'])} 💎 | {fmt_num(cost)}💎/крутка)")),
+        blk_paragraph(rt_italic("Выберите питомца:")),
         blk_table(t_rows, headers=["Питомец", "Текущий энчант"]),
         *btn_rows,
         blk_buttons(nav),
@@ -244,7 +244,7 @@ async def render_enchant_pet_screen(
     em = ENCHANTS.get(ek)
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold(f"🔮 ЗАЧАРОВАНИЕ — {fmt_pet_name(p)}")),
+        blk_paragraph(rt_bold(f"Энчант: {fmt_pet_name(p)}")),
     ]
     if last_log:
         blocks.append(blk_paragraph(rt_italic(last_log)))
@@ -272,7 +272,7 @@ async def render_enchant_list(target: Union[Message, CallbackQuery], back_inst_i
     ]
     back_cb = f"mch:ench_p:{back_inst_id}" if back_inst_id > 0 else "mch:ench:0"
     await send_rich_screen(target, [
-        blk_paragraph(rt_bold("📋 ВСЕ 13 ЭНЧАНТОВ ENCHANTING CIRCLE")),
+        blk_paragraph(rt_bold("Список энчантов")),
         blk_table(t_rows, headers=["Энчант", "Эффект", "Шанс"]),
         blk_buttons([btn_cb("🔙 Назад", back_cb, style="primary")]),
     ])
@@ -315,7 +315,7 @@ async def render_upgrades_screen(target: Union[Message, CallbackQuery], uid: int
         btn_rows.append(blk_buttons(buf))
 
     blocks = [
-        blk_paragraph(rt_bold(f"⬆️ UPGRADES (🌲 Forest) — {fmt_num(u['diamonds'])} 💎")),
+        blk_paragraph(rt_bold(f"Улучшения ({fmt_num(u['diamonds'])} 💎)")),
         blk_table(t_rows, headers=["Улучшение", "Ур.", "Цена"]),
         *btn_rows,
         blk_buttons([btn_cb("🔙 К машинам", "mch:home")]),

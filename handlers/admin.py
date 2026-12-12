@@ -67,7 +67,7 @@ async def render_admin_home(target: Union[Message, CallbackQuery], uid: int) -> 
     role = "👑 Владелец" if uid == config.OWNER_ID else "⚙️ Админ"
 
     blocks = [
-        blk_paragraph(rt_bold(f"⚙️ АДМИН-ПАНЕЛЬ PSX {config.BOT_VERSION} ({role})")),
+        blk_paragraph(rt_bold(f"Админка {config.BOT_VERSION} ({role})")),
         blk_table([
             [rt_bold("🟢 Playing / 👁 Visits"), f"{get_playing_count()} онл. (10м) • {db.cfg_int('visits'):,} визитов"],
             [rt_bold("👥 Игроки / ✨ Fantasy"), f"{st['users']} всего • {st['fantasy_users']} в Fantasy"],
@@ -101,7 +101,7 @@ async def render_adm_abuse(target: Union[Message, CallbackQuery]) -> None:
     sboss = await db.get_active_server_boss()
 
     blocks = [
-        blk_paragraph(rt_bold(f"⚡ ADMIN ABUSE PANEL (Онлайн: {onl} • Таймер: {dur}м)")),
+        blk_paragraph(rt_bold(f"Admin Abuse (онлайн: {onl} | {dur}м)")),
         blk_table([
             [rt_bold("🍀 Luck / ✨ Shiny"), f"x{srv['luck']:g} ({fmt_left(srv['luck_left'])}) • x{srv['shiny']:g} ({fmt_left(srv['shiny_left'])})"],
             [rt_bold("💰 Coins / 💎 Gems"), f"x{srv['coins']:g} ({fmt_left(srv['coins_left'])}) • x{srv['gems']:g} ({fmt_left(srv['gems_left'])})"],
@@ -127,9 +127,9 @@ async def render_adm_abuse(target: Union[Message, CallbackQuery]) -> None:
             btn_cb("🌧 👑 Huge 1 счастл.", "adm:odrop:huge1:1", style="danger"),
         ]),
         blk_buttons([
-            btn_cb("👹 Босс 50M HP", "adm:sboss:spawn", style="danger"),
-            btn_cb("👹 Босс 500B HP", "adm:sboss:ancient", style="danger"),
-            btn_cb("👹 Босс 25T HP", "adm:sboss:haunted", style="danger"),
+            btn_cb("Босс 50M HP", "adm:sboss:spawn", style="danger"),
+            btn_cb("Босс 2.5B HP", "adm:sboss:ancient", style="danger"),
+            btn_cb("Босс 60B HP", "adm:sboss:haunted", style="danger"),
         ]),
         blk_buttons([
             btn_cb("📢 Анонс онлайну", "adm:oann", style="primary"),
@@ -282,7 +282,7 @@ async def render_adm_user_pets_menu(target: Union[Message, CallbackQuery], tuid:
         ]),
         blk_buttons([
             btn_cb("🌈✨ RB Shiny Pegasus", f"adm:upet:{tuid}:huge_pegasus:rainbow:1", style="danger"),
-            btn_cb("🌈 Phantom Wolf (520T)", f"adm:upet:{tuid}:phantom_wolf:rainbow:0", style="primary"),
+            btn_cb("RB Phantom Wolf", f"adm:upet:{tuid}:phantom_wolf:rainbow:0", style="primary"),
         ]),
         blk_buttons([
             btn_cb("🌌 Dominus Astra", f"adm:upet:{tuid}:dom_astra:rainbow:0", style="success"),
@@ -445,7 +445,7 @@ async def cb_adm_odrop(cb: CallbackQuery, bot: Bot) -> None:
         lu = await db.get_user(lucky_uid)
         lnm = (lu or {}).get("full_name", str(lucky_uid))
         try:
-            await bot.send_message(lucky_uid, f"⚡👑 <b>ADMIN ABUSE ДЖЕКПОТ!</b>\nВы выиграли <b>{PETS[hid]['name']} #{sn:04d}</b>!", parse_mode="HTML")
+            await bot.send_message(lucky_uid, f"Вы получили <b>{PETS[hid]['name']} #{sn:04d}</b> из раздачи.", parse_mode="HTML")
         except Exception:
             pass
         await db.log_admin(cb.from_user.id, f"Разыграл {PETS[hid]['name']} онлайну -> {lnm}")
@@ -462,7 +462,7 @@ async def cb_adm_odrop(cb: CallbackQuery, bot: Bot) -> None:
                 await db.add_boost(puid, random.choice(list(BOOSTS_META.keys())), 1)
             txt = f"+{val} случайных 🧪 Бустов"
         try:
-            await bot.send_message(puid, f"⚡🌧 <b>ПОДАРОК ADMIN ABUSE ОНЛАЙНУ!</b>\nВам начислено: <b>{txt}</b>!", parse_mode="HTML")
+            await bot.send_message(puid, f"Раздача онлайну: <b>{txt}</b>", parse_mode="HTML")
         except Exception:
             pass
     await db.log_admin(cb.from_user.id, f"Раздача онлайну ({len(uids)}): {kind} x{val}")
@@ -477,11 +477,11 @@ async def cb_adm_sboss(cb: CallbackQuery) -> None:
     preset = cb.data.split(":")[2]
     dur = max(15, db.cfg_int("abuse_dur_min"))
     if preset == "ancient":
-        nm, hp, rg, hid = "🏛 Серверный Ancient Relic Boss", 500_000_000_000, 45_000, "huge_pegasus"
+        nm, hp, rg, hid = "Ancient Relic Boss", 2_500_000_000, 16_000, "huge_pegasus"
     elif preset == "haunted":
-        nm, hp, rg, hid = "👻 Серверный Haunted Overlord", 25_000_000_000_000, 80_000, "huge_pumpkin_cat"
+        nm, hp, rg, hid = "Haunted Overlord", 60_000_000_000, 28_000, "huge_pegasus"
     else:
-        nm, hp, rg, hid = "💎 Серверный Giant Diamond Chest", 50_000_000, 25_000, "huge_crystal_dog"
+        nm, hp, rg, hid = "Giant Diamond Chest", 50_000_000, 8_000, "huge_crystal_dog"
     bid = await db.spawn_server_boss(nm, hp, rg, hid, dur)
     await db.log_admin(cb.from_user.id, f"Заспавнил Босса #{bid}: {nm}")
     await cb.answer(f"👹 Заспавнен {nm} на {dur}м!", show_alert=True)
@@ -509,7 +509,7 @@ async def fsm_adm_oann(m: Message, bot: Bot, state: FSMContext) -> None:
     ok = 0
     for puid in uids:
         try:
-            await bot.send_message(puid, f"⚡📢 <b>ADMIN ABUSE АНОНС:</b>\n{txt}", parse_mode="HTML")
+            await bot.send_message(puid, f"<b>Объявление:</b>\n{txt}", parse_mode="HTML")
             ok += 1
             await asyncio.sleep(0.03)
         except Exception:
@@ -963,7 +963,7 @@ async def fsm_adm_bcall(m: Message, bot: Bot, state: FSMContext) -> None:
     ok = 0
     for puid in uids:
         try:
-            await bot.send_message(puid, f"📢 <b>ОБЪЯВЛЕНИЕ PSX:</b>\n\n{txt}", parse_mode="HTML")
+            await bot.send_message(puid, txt, parse_mode="HTML")
             ok += 1
             await asyncio.sleep(0.03)
         except Exception:

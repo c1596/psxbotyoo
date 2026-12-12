@@ -67,8 +67,8 @@ async def render_trade_hub(target: Union[Message, CallbackQuery], uid: int) -> N
         t_rows.append(["—", "Нет активных сделок", "—"])
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold("🤝 P2P-ТРЕЙД (ОБМЕН ПИТОМЦАМИ И 💎)")),
-        blk_paragraph(rt_italic("Меняйтесь питомцами и 💎 Diamonds напрямую! Надетые и под 🔒 замком петы защищены.")),
+        blk_paragraph(rt_bold("🤝 Трейд")),
+        blk_paragraph(rt_italic("Обмен питомцами и гемами. Надетые и закрытые замком петы не отображаются.")),
         blk_table(t_rows, headers=["ID", "Партнёр", "Статус"]),
         *btn_rows,
         blk_buttons([
@@ -88,7 +88,7 @@ async def render_trade_room(target: Union[Message, CallbackQuery], uid: int, tid
     if not tr["accepted"]:
         is_inv = uid == tr["u1"]
         blocks = [
-            blk_paragraph(rt_bold(f"🤝 ПРИГЛАШЕНИЕ В ТРЕЙД #{tid}")),
+            blk_paragraph(rt_bold(f"Трейд #{tid}")),
             blk_table([
                 [rt_bold("От кого"), tr["n1"]],
                 [rt_bold("Кому"), tr["n2"]],
@@ -111,8 +111,8 @@ async def render_trade_room(target: Union[Message, CallbackQuery], uid: int, tid
     my_ok = tr["ok1"] if s == 1 else tr["ok2"]
 
     blocks = [
-        blk_paragraph(rt_bold(f"🤝 КОМНАТА ОБМЕНА #{tid}")),
-        blk_paragraph(rt_italic("Любое изменение сбрасывает галочки «Готов» у обоих игроков (анти-скам защита).")),
+        blk_paragraph(rt_bold(f"Трейд #{tid}")),
+        blk_paragraph(rt_italic("При изменении предложения готовность сбрасывается.")),
         blk_table([
             [rt_bold(f"🔵 {tr['n1'][:14]}"), off1, st1],
             [rt_bold(f"🔴 {tr['n2'][:14]}"), off2, st2],
@@ -231,7 +231,7 @@ async def fsm_tr_target(m: Message, bot: Bot, state: FSMContext) -> None:
     try:
         await bot.send_message(
             ouid,
-            f"🤝 <b>ПРИГЛАШЕНИЕ НА ОБМЕН #{tid}!</b>\nИгрок <b>{tr['n1']}</b> приглашает вас в трейд.\nОткройте меню «🤝 Трейд» или нажмите /trade!",
+            f"Трейд #{tid} от <b>{tr['n1']}</b>. Откройте /trade чтобы принять.",
             parse_mode="HTML",
         )
     except Exception:

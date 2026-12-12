@@ -70,7 +70,7 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
         t_rows.append(["Нет питомцев в этом фильтре", "—", "—"])
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold(f"🐾 ИНВЕНТАРЬ ({len(all_pets)}/{bon['inv_cap']})")),
+        blk_paragraph(rt_bold(f"🐾 Инвентарь ({len(all_pets)}/{bon['inv_cap']})")),
         blk_paragraph(
             f"⚡ Сила команды: {fmt_num(team_pwr)} ({sum(1 for p in all_pets if p['equipped'])}/{bon['equip_slots']} слотов)"
         ),
@@ -117,7 +117,7 @@ async def render_pet_detail(
     tier = TIERS[p["tier"]]
     ek = str(p.get("enchant") or "")
     em = ENCHANTS.get(ek)
-    ench_txt = f"{em['ico']} {em['name']} ({em['desc']})" if em else "Нет (зачаруй в 🔮 Enchanting Circle!)"
+    ench_txt = f"{em['ico']} {em['name']} ({em['desc']})" if em else "Нет"
 
     rows = [
         [rt_bold("🐾 Питомец"), fmt_pet_name(p)],
@@ -139,7 +139,7 @@ async def render_pet_detail(
         act_row2.append(btn_cb("🗑 Удалить", f"inv:del:{inst_id}:{flt}:{back_page}", style="danger"))
 
     blocks = [
-        blk_paragraph(rt_bold("🔍 КАРТОЧКА ПИТОМЦА")),
+        blk_paragraph(rt_bold("Питомец")),
         blk_table(rows),
         blk_buttons(act_row1),
         blk_buttons(act_row2),
@@ -175,7 +175,7 @@ async def render_collection_screen(target: Union[Message, CallbackQuery], uid: i
         nav.append(btn_cb("➡️", f"idx:{page + 1}"))
 
     blocks = [
-        blk_paragraph(rt_bold(f"📖 PET COLLECTION (Открыто: {total_cnt} записей)")),
+        blk_paragraph(rt_bold(f"📖 Коллекция ({total_cnt})")),
         blk_paragraph(rt_italic(" • ".join(m_lines))),
         blk_table(t_rows, headers=["Питомец", "Обыч / Gold / RB"]),
         blk_buttons(nav),
@@ -212,7 +212,7 @@ async def cb_inv_f(cb: CallbackQuery) -> None:
 async def cb_inv_best(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     cnt, pwr = await equip_best_team(cb.from_user.id)
-    await cb.answer(f"⚡ Надеты лучшие {cnt} петов! Сила: {fmt_num(pwr)}", show_alert=False)
+    await cb.answer(f"Надето {cnt} петов, сила: {fmt_num(pwr)}", show_alert=False)
     await render_inventory(cb, cb.from_user.id, "all", 0)
 
 
@@ -233,7 +233,7 @@ async def cb_inv_delweak(cb: CallbackQuery) -> None:
         await cb.answer("Нет лишних Basic/Rare/Epic петов без чар для удаления.", show_alert=True)
         return
     cnt = await db.delete_pets(uid, to_del)
-    await cb.answer(f"🗑 Удалено {cnt} слабых петов! (Команда, 🔒, ✨, 🔮 чары и Leg+ сохранены)", show_alert=True)
+    await cb.answer(f"Удалено {cnt} слабых петов", show_alert=True)
     await render_inventory(cb, uid, "all", 0)
 
 
