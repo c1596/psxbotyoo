@@ -11,7 +11,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from data_world import ENCHANTS, MACHINE_ODDS, PETS, TIERS, UPGRADES_META, fmt_num
+from data_world import ENCHANTS, MACHINE_ODDS, PETS, TIERS, UPGRADES_META, fmt_num, fmt_pet_power_display
 from database import db
 from engine import (
     calc_best_regular_power,
@@ -41,11 +41,11 @@ async def render_machines_hub(target: Union[Message, CallbackQuery], uid: int) -
         blk_paragraph(rt_bold("🏭 Машины")),
         blk_paragraph(f"Баланс: {fmt_num(u['diamonds'])} 💎 Diamonds" + (" • 📡 Teleport: все машины открыты!" if tp else "")),
         blk_table([
-            [rt_bold("Golden Machine"), "Shop", "Доступна (x2.2)"],
+            [rt_bold("Golden Machine"), "Shop", "Доступна (x2.5)"],
             [rt_bold("⬆️ Upgrades"), "🌲 Forest", "✅ Доступна" if ("forest" in unlocked or tp) else "🔒 Forest / 📡 TP"],
             [rt_bold("🧬 Fusing Machine"), "🏖 Beach", "✅ Доступна" + (" (-50%)" if tp else "") if ("beach" in unlocked or tp) else "🔒 Beach / 📡 TP"],
-            [rt_bold("Rainbow Machine"), "Mine", "Доступна (x4.5)" if ("mine" in unlocked or tp) else "🔒 Mine"],
-            [rt_bold("🔮 Enchanting Circle"), "✨ Fantasy", "✅ 13 чар + Авторолл" if (fant_on or tp) else "🔒 Fantasy / 📡 TP"],
+            [rt_bold("Rainbow Machine"), "Mine", "Доступна (x5.5)" if ("mine" in unlocked or tp) else "🔒 Mine"],
+            [rt_bold("🔮 Enchanting Circle"), "✨ Fantasy", "✅ 14 чар + Авторолл" if (fant_on or tp) else "🔒 Fantasy / 📡 TP"],
         ], headers=["Машина", "Локация", "Статус"]),
         blk_buttons([
             btn_cb("🌟 Golden", "mch:tier:normal", style="primary"),
@@ -71,9 +71,9 @@ async def render_tier_machine_picker(target: Union[Message, CallbackQuery], uid:
     cnt_map = Counter(p["pet_id"] for p in free)
     title = "Golden Machine" if from_tier == "normal" else "Rainbow Machine"
     desc = (
-        "1-6 одинаковых копий (13%..100%) -> Golden (x2.2)"
+        "1-6 одинаковых копий (13%..100%) -> Golden (x2.5)"
         if from_tier == "normal"
-        else "1-6 одинаковых Golden копий (13%..100%) -> Rainbow (x4.5)"
+        else "1-6 одинаковых Golden копий (13%..100%) -> Rainbow (x5.5)"
     )
 
     t_rows = []
@@ -220,7 +220,7 @@ async def render_enchant_picker(target: Union[Message, CallbackQuery], uid: int,
         blk_table(t_rows, headers=["Питомец", "Текущий энчант"]),
         *btn_rows,
         blk_buttons(nav),
-        blk_buttons([btn_cb("📋 Все 13 чар", "mch:elist:0"), btn_cb("🔙 К машинам", "mch:home")]),
+        blk_buttons([btn_cb("📋 Все 14 чар", "mch:elist:0"), btn_cb("🔙 К машинам", "mch:home")]),
     ]
     await send_rich_screen(target, blocks)
 
@@ -249,7 +249,7 @@ async def render_enchant_pet_screen(
     if last_log:
         blocks.append(blk_paragraph(rt_italic(last_log)))
     blocks.append(blk_table([
-        [rt_bold("⚡ Сила пета"), fmt_num(pw)],
+        [rt_bold("Сила"), fmt_pet_power_display(p["pet_id"], pw)],
         [rt_bold("🔮 Текущий энчант"), f"{em['ico']} {em['name']} — {em['desc']}" if em else "Нет"],
         [rt_bold("💎 Баланс / Цена"), f"{fmt_num(u['diamonds'])} 💎  •  {fmt_num(cost)} 💎 за крутку"],
         [rt_bold("✨ [UNIQUE] чары"), "✨ Glittering (1.8%) • 🧲 Magnet (1.4%) • 👑 Royalty (0.8%)"],
@@ -259,7 +259,7 @@ async def render_enchant_pet_screen(
         btn_cb("✨ Авторолл до [UNIQUE]", f"mch:eroll:{inst_id}:1", style="danger"),
     ]))
     blocks.append(blk_buttons([
-        btn_cb("📋 Все 13 чар", f"mch:elist:{inst_id}"),
+        btn_cb("📋 Все 14 чар", f"mch:elist:{inst_id}"),
         btn_cb("🔙 К списку петов", "mch:ench:0"),
     ]))
     await send_rich_screen(target, blocks)

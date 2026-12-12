@@ -12,7 +12,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
-from data_world import PETS, fmt_num
+from data_world import PETS, fmt_num, fmt_pet_power_display
 from database import db
 from engine import calc_best_regular_power, calc_pet_power, fmt_pet_name, sync_team_power_cache, touch_player
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
@@ -154,7 +154,7 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
         iid = int(p["id"])
         is_sel = iid in chosen
         pw = calc_pet_power(p, best_reg)
-        t_rows.append([rt_bold(f"{'☑️ ' if is_sel else '⬜ '}{fmt_pet_name(p)}"), (f"⚡ {fmt_num(pw)}", "right")])
+        t_rows.append([rt_bold(f"{'☑️ ' if is_sel else '⬜ '}{fmt_pet_name(p)}"), (fmt_pet_power_display(p["pet_id"], pw), "right")])
         pm = PETS.get(p["pet_id"], {"ico": "🐾", "name": p["pet_id"]})
         buf.append(btn_cb(f"{'☑️' if is_sel else '➕'} {pm['ico']}{pm['name'][:9]}", f"tr:tp:{tid}:{iid}:{page}", style="success" if is_sel else None))
         if len(buf) == 3:

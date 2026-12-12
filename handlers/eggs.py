@@ -1,9 +1,8 @@
-"""Магазин яиц v2.1 (скрытые шансы ?, ??, ???, ???? как в PSX)."""
+"""Магазин яиц v2.2: живые шансы от удачи, красные кнопки на закрытые яйца, скрытая сила ???/????."""
 
 from __future__ import annotations
 
 import json
-import time
 from typing import Any, Dict, List, Optional, Union
 
 from aiogram import F, Router
@@ -11,18 +10,34 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from data_world import BIOME_MAP, EGG_MAP, EGGS, PETS, RARITIES, TIERS, fmt_egg_chance, fmt_left, fmt_num
+from data_world import (
+    BIOME_MAP,
+    EGG_MAP,
+    EGGS,
+    PETS,
+    RARITIES,
+    TIERS,
+    fmt_egg_chance,
+    fmt_num,
+    fmt_pet_power_display,
+)
 from database import db
-from engine import get_player_bonuses, hatch_egg, parse_json_list, touch_player
+from engine import (
+    calc_egg_effective_chances,
+    get_player_bonuses,
+    hatch_egg,
+    parse_json_list,
+    touch_player,
+)
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
 
 router = Router()
 
 
 def _normalize_egg_tab(tab: str) -> str:
-    aliases = {"normal": "spawn", "golden": "spawn_g"}
+    aliases = {"normal": "spawn", "golden": "spawn_g", "limited": "spawn"}
     t = aliases.get(tab, tab)
-    return t if t in ("spawn", "spawn_g", "fantasy", "fantasy_g", "limited") else "spawn"
+    return t if t in ("spawn", "spawn_g", "fantasy", "fantasy_g") else "spawn"
 
 
 def _build_hatch_qty_buttons(
@@ -64,64 +79,42 @@ async def render_eggs_list(
     all_pets = await db.get_pets(uid)
     col_cnt = len(await db.get_collection_entries(uid))
     bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
-    now = int(time.time())
-    lim_on = db.cfg_int("lim_egg_active") == 1 and db.cfg_int("lim_egg_until") > now
-    stk_on = db.cfg_int("stock_huge_active") == 1 and db.cfg_int("stock_huge_left") > 0
 
     tab_titles = {
         "spawn":     "Spawn World",
         "spawn_g":   "Spawn World (Golden x9)",
         "fantasy":   "Fantasy World",
         "fantasy_g": "Fantasy World (Golden x9)",
-        "limited":   "Exclusive Egg",
     }
 
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"🥚 Яйца | {tab_titles[tab]}")),
         blk_paragraph(
-            f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])} | 💎 {fmt_num(u['diamonds'])} | 🍀 x{bon['luck_mult']:.2f}"
+            f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])} | 💎 {fmt_num(u['diamonds'])} | 🍀 x{bon['luck_mult']:g}"
         ),
     ]
-    if stk_on:
-        sh_id = db.cfg_str("stock_huge_id")
-        sh_nm = PETS.get(sh_id, {}).get("name", sh_id)
-        blocks.append(blk_paragraph(
-            rt_bold("Лимитный тираж: "),
-            f"{sh_nm} ({db.cfg_int('stock_huge_left')}/{db.cfg_int('stock_huge_total')} ост.)",
-        ))
     if last_note:
         blocks.append(blk_paragraph(rt_italic(last_note)))
 
     blocks.append(blk_buttons([
         btn_cb("Spawn", "eggs:tab:spawn:0", style="primary" if tab == "spawn" else None),
         btn_cb("Gold S", "eggs:tab:spawn_g:0", style="primary" if tab == "spawn_g" else None),
-        btn_cb(f"Limited{' ●' if lim_on else ''}", "eggs:tab:limited:0", style="danger" if tab == "limited" else None),
+        btn_cb("🩷 Exclusive", "shop:tab:ex:0", style="primary"),
     ]))
     blocks.append(blk_buttons([
-        btn_cb(f"Fantasy{' 🔒' if not fant_on else ''}", "eggs:tab:fantasy:0", style="success" if tab == "fantasy" else None),
-        btn_cb(f"Gold F{' 🔒' if not fant_on else ''}", "eggs:tab:fantasy_g:0", style="success" if tab == "fantasy_g" else None),
+        btn_cb(
+            f"Fantasy{' 🔒' if not fant_on else ''}",
+            "eggs:tab:fantasy:0",
+            style="danger" if not fant_on else ("success" if tab == "fantasy" else None),
+        ),
+        btn_cb(
+            f"Gold F{' 🔒' if not fant_on else ''}",
+            "eggs:tab:fantasy_g:0",
+            style="danger" if not fant_on else ("success" if tab == "fantasy_g" else None),
+        ),
     ]))
 
-    if tab == "limited":
-        if not lim_on:
-            blocks.append(blk_paragraph(rt_italic("Лимитированное яйцо сейчас недоступно.")))
-        else:
-            ename = db.cfg_str("lim_egg_name")
-            price = max(1, db.cfg_int("lim_egg_price"))
-            huge_id = db.cfg_str("lim_egg_huge")
-            h_meta = PETS.get(huge_id, PETS["huge_pegasus"])
-            ex_n = await db.get_exist_count(huge_id, "normal")
-            ex_rb = await db.get_exist_count(huge_id, "rainbow")
-            left = db.cfg_int("lim_egg_until") - now
-            blocks.append(blk_table([
-                [rt_bold("Яйцо"), f"{ename} ({fmt_left(left)})"],
-                [rt_bold("Цена"), f"{fmt_num(price)} 💎"],
-                [rt_bold("Huge"), f"{h_meta['name']} (???? | Exist: {ex_n})"],
-                [rt_bold("Rainbow Huge"), f"Rainbow {h_meta['name']} (???? | Exist: {ex_rb})"],
-                [rt_bold("Exclusive"), "Storm Agony Cat (???), Nebula Astro Dog (???), Galaxy Dominus (???)"],
-            ]))
-            blocks.extend(_build_hatch_qty_buttons("limited_exclusive", False, price, "💎", bon, 0))
-    elif tab in ("fantasy", "fantasy_g") and not fant_on:
+    if tab in ("fantasy", "fantasy_g") and not fant_on:
         blocks.append(blk_paragraph("Откройте Fantasy World в меню миров (после Cave)."))
         blocks.append(blk_buttons([btn_cb("Открыть Fantasy", "biomes:world:fantasy", style="danger")]))
     else:
@@ -146,10 +139,11 @@ async def render_eggs_list(
                 f"{fmt_num(cost)} {cur_ico}",
                 "Открыто" if ok_b else f"🔒 {b_lbl}",
             ])
+            # Доступные яйца зелёные, закрытые красные
             btn_buf.append(btn_cb(
-                e["name"].replace(" Egg", ""),
+                f"{'' if ok_b else '🔒 '}{e['name'].replace(' Egg', '')}",
                 f"eggs:v:{e['id']}:{'1' if is_gold else '0'}:{page}",
-                style="success" if ok_b else None,
+                style="success" if ok_b else "danger",
             ))
             if len(btn_buf) == 3:
                 btn_rows.append(blk_buttons(btn_buf))
@@ -189,6 +183,10 @@ async def render_egg_detail(
         await render_eggs_list(target, uid, "spawn", 0)
         return
     u = await db.get_user(uid)
+    unlocked = set(parse_json_list(u.get("unlocked_biomes_json")))
+    dom_on = int(u.get("dominus_gate") or 0) == 1
+    ok_b = dom_on if egg["biome"] == "dominus" else (egg["biome"] in unlocked)
+
     all_pets = await db.get_pets(uid)
     col_cnt = len(await db.get_collection_entries(uid))
     bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
@@ -196,17 +194,22 @@ async def render_egg_detail(
     cur_ico = "🌟" if egg["cur"] == "fantasy_coins" else "💰"
     cur_bal = int(u["fantasy_coins"]) if egg["cur"] == "fantasy_coins" else int(u["coins"])
 
+    # Живой пересчёт процентов с учётом текущей аддитивной удачи
+    eff_drops = calc_egg_effective_chances(egg["drops"], bon["luck_mult"])
+
     t_rows = []
-    for pid, ch in egg["drops"]:
+    for pid, eff_ch in eff_drops:
         m = PETS[pid]
         r_ico = RARITIES[m["rar"]]["ico"]
-        pw_s = "Best Friend" if m["rar"] == "huge" else fmt_num(m["power"] * (TIERS["golden"]["mult"] if golden else 1.0))
-        ch_s = fmt_egg_chance(pid, ch)
+        raw_pw = int(round(m["power"] * (TIERS["golden"]["mult"] if golden else 1.0)))
+        pw_s = fmt_pet_power_display(pid, raw_pw)
+        ch_s = fmt_egg_chance(pid, eff_ch)
         t_rows.append([rt_bold(f"{r_ico} {m['name']}"), pw_s, (ch_s, "right")])
 
+    luck_tag = f" | 🍀 x{bon['luck_mult']:g}" + (" (влияет на %)" if bon["luck_mult"] > 1.0 else "")
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"{'Golden ' if golden else ''}{egg['name']} ({fmt_num(cost)} {cur_ico})")),
-        blk_paragraph(f"Баланс: {fmt_num(cur_bal)} {cur_ico} | Места: {len(all_pets)}/{bon['inv_cap']}"),
+        blk_paragraph(f"Баланс: {fmt_num(cur_bal)} {cur_ico} | Места: {len(all_pets)}/{bon['inv_cap']}{luck_tag}"),
         blk_table(t_rows, headers=["Питомец", "Сила", "Шанс"]),
     ]
 
@@ -223,7 +226,13 @@ async def render_egg_detail(
         if hatch_summary.get("huges"):
             blocks.append(blk_paragraph(rt_bold("HUGE: "), ", ".join(hatch_summary["huges"])))
 
-    blocks.extend(_build_hatch_qty_buttons(egg_id, golden, cost, cur_ico, bon, back_page))
+    if ok_b:
+        blocks.extend(_build_hatch_qty_buttons(egg_id, golden, cost, cur_ico, bon, back_page))
+    else:
+        need_lbl = "Dominus Gate" if egg["biome"] == "dominus" else BIOME_MAP[egg["biome"]]["name"]
+        blocks.append(blk_buttons([
+            btn_cb(f"🔒 Нужен биом {need_lbl}", f"biomes:world:{egg['world']}", style="danger"),
+        ]))
 
     back_tab = ("fantasy_g" if golden else "fantasy") if egg["world"] == "fantasy" else ("spawn_g" if golden else "spawn")
     blocks.append(blk_buttons([
@@ -291,17 +300,6 @@ async def cb_eggs_hatch(cb: CallbackQuery) -> None:
     ok, msg, res = await hatch_egg(cb.from_user.id, eid, g_s == "1", qty)
     if not ok:
         await cb.answer(msg, show_alert=True)
-        return
-    if eid == "limited_exclusive":
-        counts: Dict[str, int] = {}
-        for x in res["results"]:
-            m = PETS[x["pet_id"]]
-            k = f"{TIERS[x['tier']]['ico']} {m['name']}{' ✨' if x['shiny'] else ''}".strip()
-            counts[k] = counts.get(k, 0) + 1
-        got_s = ", ".join(f"{k} x{v}" for k, v in counts.items())
-        note = f"Выпало: {got_s}" + (f" | HUGE: {', '.join(res['huges'])}" if res.get("huges") else "")
-        await cb.answer("Выпал Huge!" if res.get("huges") else msg, show_alert=True)
-        await render_eggs_list(cb, cb.from_user.id, "limited", 0, last_note=note)
         return
     await render_egg_detail(cb, cb.from_user.id, eid, g_s == "1", back_p, hatch_summary=res)
     await cb.answer("Выпал Huge!" if res.get("huges") else msg, show_alert=bool(res.get("huges")))
