@@ -1,4 +1,4 @@
-"""Конфигурация PSX Bot v1.0 (читает .env и переменные окружения bothost.ru)."""
+"""Конфигурация PSX Bot v2.0 (Spawn World + Fantasy World I & II)."""
 
 from __future__ import annotations
 
@@ -19,13 +19,15 @@ _raw_owner = (os.getenv("OWNER_ID") or "0").strip()
 OWNER_ID: int = int(_raw_owner) if _raw_owner.isdigit() else 0
 
 DB_PATH: str = (os.getenv("DB_PATH") or str(BASE_DIR / "psx_game.db")).strip()
-
-# Использовать нативные таблицы и кнопки внутри сообщения (Telegram Bot API 10.3+)
-# При ошибке API или неподдерживаемом прокси rich_ui автоматически переключится на обычный HTML.
 USE_RICH_MESSAGES: bool = (os.getenv("USE_RICH_MESSAGES", "1").strip().lower() not in ("0", "false", "no"))
 
-BOT_VERSION = "v1.0"
-WORLD_TITLE = "Spawn World"
-AFK_MAX_MINUTES = 15
+BOT_VERSION = "v2.0"
+AFK_MAX_MINUTES = 20
 RANK_REWARD_COOLDOWN_SEC = 6 * 3600
-MAGMA_CHEST_MAX_HP = 25_000_000
+VIP_CHEST_COOLDOWN_SEC = 4 * 3600
+FARM_CLICK_CD_SEC = 0.75
+
+# Здоровье личных Босс-сундуков локаций
+MAGMA_CHEST_MAX_HP = 180_000_000
+ANCIENT_CHEST_MAX_HP = 600_000_000_000
+HAUNTED_CHEST_MAX_HP = 25_000_000_000_000

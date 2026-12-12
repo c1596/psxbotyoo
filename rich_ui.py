@@ -1,8 +1,8 @@
 """
-Модуль красивого интерфейса для Telegram Bot API 10.3+:
-  • Нативные таблицы (`type: "table"`) с рамками прямо внутри сообщения
-  • Капсульные цветные кнопки (`type: "buttons"`) внутри сообщения
-  • Автоматический безопасный фоллбэк на HTML + InlineKeyboardMarkup, если API/клиент отклонит Rich-блок.
+Модуль интерфейса Telegram Bot API 10.3+:
+  • Нативные таблицы (`type: "table"`) и цветные кнопки (`type: "buttons"`) внутри сообщений
+  • Полоски HP (`make_hp_bar`)
+  • Автоматический фоллбэк на HTML + InlineKeyboardMarkup, если API/клиент отклонит Rich-формат.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 import config
 
 logger = logging.getLogger("psx.rich_ui")
-
 _SESSION: Optional[aiohttp.ClientSession] = None
 
 
@@ -36,8 +35,6 @@ async def close_http_session() -> None:
     _SESSION = None
 
 
-# -------------------- КОНСТРУКТОРЫ RICH-БЛОКОВ --------------------
-
 def rt_bold(text: Any) -> Dict[str, str]:
     return {"type": "bold", "text": str(text)}
 
@@ -51,7 +48,6 @@ def rt_code(text: Any) -> Dict[str, str]:
 
 
 def blk_paragraph(*parts: Any) -> Dict[str, Any]:
-    """Абзац текста (принимает строки и dict-узлы rt_bold/rt_italic/rt_code)."""
     nodes: List[Any] = []
     for p in parts:
         if p is None or p == "":
@@ -61,26 +57,17 @@ def blk_paragraph(*parts: Any) -> Dict[str, Any]:
 
 
 def blk_table(
-    rows: Sequence[Sequence[Tuple[Any, str]]],
+    rows: Sequence[Sequence[Any]],
     headers: Optional[Sequence[str]] = None,
     *,
     bordered: bool = True,
     compact: bool = True,
     striped: bool = False,
 ) -> Dict[str, Any]:
-    """
-    Нативная таблица (InputRichBlockTable).
-    rows: список строк; каждая ячейка — либо (значение, align), либо просто значение.
-    """
     cells: List[List[Dict[str, Any]]] = []
     if headers:
         cells.append([
-            {
-                "text": rt_bold(h),
-                "align": "left",
-                "valign": "middle",
-                "is_header": True,
-            }
+            {"text": rt_bold(h), "align": "left", "valign": "middle", "is_header": True}
             for h in headers
         ])
     for row in rows:
@@ -106,7 +93,6 @@ def blk_table(
 
 
 def btn_cb(text: str, callback_data: str, style: Optional[str] = None) -> Dict[str, Any]:
-    """Кнопка внутри сообщения (style: 'primary' | 'success' | 'danger' | 'link' | None)."""
     d: Dict[str, Any] = {"text": text, "callback_data": callback_data}
     if style:
         d["style"] = style
@@ -121,15 +107,15 @@ def btn_url(text: str, url: str, style: Optional[str] = "primary") -> Dict[str, 
 
 
 def blk_buttons(buttons: Sequence[Dict[str, Any]], align: str = "center") -> Dict[str, Any]:
-    """Ряд капсульных кнопок внутри сообщения (1..8 шт., для мобилок лучше 1..3)."""
-    return {
-        "type": "buttons",
-        "align": align,
-        "buttons": list(buttons)[:8],
-    }
+    return {"type": "buttons", "align": align, "buttons": list(buttons)[:8]}
 
 
-# -------------------- КОНВЕРТЕР В СТАНДАРТНЫЙ HTML (АВТО-ФОЛЛБЭК) --------------------
+def make_hp_bar(cur: int, mx: int, width: int = 6) -> str:
+    ratio = max(0.0, min(1.0, float(cur) / max(1.0, float(mx))))
+    filled = int(round(ratio * width))
+    fill_ch = "🟩" if ratio > 0.5 else ("🟨" if ratio > 0.25 else "🟥")
+    return (fill_ch * filled) + ("⬛" * (width - filled))
+
 
 def _rt_to_html(node: Any) -> str:
     if isinstance(node, list):
@@ -148,10 +134,8 @@ def _rt_to_html(node: Any) -> str:
 
 
 def blocks_to_fallback(blocks: Sequence[Dict[str, Any]]) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
-    """Преобразует Rich-блоки в обычный HTML + InlineKeyboardMarkup на случай фоллбэка."""
     lines: List[str] = []
     kb_rows: List[List[InlineKeyboardButton]] = []
-
     for blk in blocks:
         btype = blk.get("type")
         if btype == "paragraph":
@@ -178,13 +162,10 @@ def blocks_to_fallback(blocks: Sequence[Dict[str, Any]]) -> Tuple[str, Optional[
                     row_btns.append(InlineKeyboardButton(text=str(b["text"]), callback_data=str(b["callback_data"])))
             if row_btns:
                 kb_rows.append(row_btns)
-
     text = "\n".join(lines).strip() or "🐾 Pet Simulator X"
     markup = InlineKeyboardMarkup(inline_keyboard=kb_rows) if kb_rows else None
     return text[:4096], markup
 
-
-# -------------------- ПРЯМЫЕ ВЫЗОВЫ TELEGRAM BOT API 10.3+ --------------------
 
 async def _api_post(method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/{method}"
@@ -196,12 +177,6 @@ async def _api_post(method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "description": str(exc)}
 
 
-def _serialize_reply_kb(reply_kb: Optional[ReplyKeyboardMarkup]) -> Optional[Dict[str, Any]]:
-    if reply_kb is None:
-        return None
-    return reply_kb.model_dump(exclude_none=True)
-
-
 async def send_rich_screen(
     target: Union[Message, CallbackQuery],
     blocks: Sequence[Dict[str, Any]],
@@ -209,51 +184,29 @@ async def send_rich_screen(
     reply_kb: Optional[ReplyKeyboardMarkup] = None,
     force_new: bool = False,
 ) -> None:
-    """
-    Универсальная отрисовка экрана:
-      • На CallbackQuery редактирует сообщение на месте через `editMessageText` с `rich_message`.
-      • На Message отправляет новое через `sendRichMessage` (поддерживает и нижний ReplyKeyboardMarkup!).
-      • Если Telegram вернул ошибку на Rich-сообщение — прозрачно переключается на HTML + InlineKeyboard.
-    """
     blocks_list = list(blocks)
     use_rich = config.USE_RICH_MESSAGES and bool(config.BOT_TOKEN)
 
-    # --- 1. Редактирование существующего сообщения по CallbackQuery ---
     if isinstance(target, CallbackQuery) and target.message and not force_new:
         chat_id = target.message.chat.id
         msg_id = target.message.message_id
-
         if use_rich:
             res = await _api_post(
                 "editMessageText",
-                {
-                    "chat_id": chat_id,
-                    "message_id": msg_id,
-                    "rich_message": {"blocks": blocks_list},
-                },
+                {"chat_id": chat_id, "message_id": msg_id, "rich_message": {"blocks": blocks_list}},
             )
             if res.get("ok"):
                 return
             desc = str(res.get("description") or "").lower()
             if "message is not modified" in desc:
                 return
-            # Если редактируемое сообщение было не Rich — пробуем отправить свежее Rich-сообщение
-            res2 = await _api_post(
-                "sendRichMessage",
-                {
-                    "chat_id": chat_id,
-                    "rich_message": {"blocks": blocks_list},
-                },
-            )
+            res2 = await _api_post("sendRichMessage", {"chat_id": chat_id, "rich_message": {"blocks": blocks_list}})
             if res2.get("ok"):
                 try:
                     await target.message.delete()
                 except Exception:
                     pass
                 return
-            logger.debug("Rich fallback on edit (%s): %s", desc, res2.get("description"))
-
-        # Фоллбэк на обычный HTML
         fb_text, fb_kb = blocks_to_fallback(blocks_list)
         try:
             await target.message.edit_text(fb_text, parse_mode="HTML", reply_markup=fb_kb)
@@ -262,25 +215,19 @@ async def send_rich_screen(
                 await target.message.answer(fb_text, parse_mode="HTML", reply_markup=fb_kb)
         return
 
-    # --- 2. Отправка нового сообщения ---
     msg_obj = target.message if isinstance(target, CallbackQuery) else target
     if not msg_obj:
         return
     chat_id = msg_obj.chat.id
-
     if use_rich:
-        payload: Dict[str, Any] = {
-            "chat_id": chat_id,
-            "rich_message": {"blocks": blocks_list},
-        }
+        payload: Dict[str, Any] = {"chat_id": chat_id, "rich_message": {"blocks": blocks_list}}
         if reply_kb is not None:
-            payload["reply_markup"] = _serialize_reply_kb(reply_kb)
+            payload["reply_markup"] = reply_kb.model_dump(exclude_none=True)
         res = await _api_post("sendRichMessage", payload)
         if res.get("ok"):
             return
         logger.warning("sendRichMessage fallback: %s", res.get("description"))
 
-    # Фоллбэк на обычный HTML
     fb_text, fb_kb = blocks_to_fallback(blocks_list)
     if reply_kb is not None:
         await msg_obj.answer(fb_text, parse_mode="HTML", reply_markup=reply_kb)
