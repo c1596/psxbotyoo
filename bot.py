@@ -1,4 +1,4 @@
-"""Точка входа PSX Bot v2.0 — Spawn & Fantasy World I–II (aiogram 3 + Rich UI + ⭐ Stars)."""
+"""Точка входа PSX Bot v2.2."""
 
 from __future__ import annotations
 
@@ -22,15 +22,12 @@ logger = logging.getLogger("psx.bot")
 
 
 class AccessAndActivityMiddleware(BaseMiddleware):
-    """Учитывает онлайн, блокирует забаненных и проверяет режим 🛠 техработ."""
-
     async def __call__(
         self,
         handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
         data: Dict[str, Any],
     ) -> Any:
-        # Оплаты Stars (PreCheckoutQuery / successful_payment) пропускаем без блокировки
         if isinstance(event, PreCheckoutQuery) or (isinstance(event, Message) and event.successful_payment):
             return await handler(event, data)
 
@@ -43,25 +40,22 @@ class AccessAndActivityMiddleware(BaseMiddleware):
                 u = await db.get_user(uid)
                 if u and int(u.get("is_banned") or 0) == 1:
                     if isinstance(event, Message):
-                        await event.answer("🚫 Ваш аккаунт заблокирован.")
+                        await event.answer("Ваш аккаунт заблокирован.")
                     elif isinstance(event, CallbackQuery):
-                        await event.answer("🚫 Вы заблокированы.", show_alert=True)
+                        await event.answer("Аккаунт заблокирован.", show_alert=True)
                     return None
                 if db.cfg_int("maintenance") == 1:
                     if isinstance(event, Message):
                         await event.answer("Техработы. Попробуйте чуть позже.")
                     elif isinstance(event, CallbackQuery):
-                        await event.answer("🛠 Идут техработы, попробуйте чуть позже!", show_alert=True)
+                        await event.answer("Техработы, попробуйте чуть позже.", show_alert=True)
                     return None
         return await handler(event, data)
 
 
 async def main() -> None:
     if not config.BOT_TOKEN or "ВСТАВЬ_СЮДА" in config.BOT_TOKEN:
-        raise RuntimeError(
-            "❌ Не задан BOT_TOKEN!\n"
-            "Проверь файл `.env` (локально) или вкладку «Переменные» на bothost.ru."
-        )
+        raise RuntimeError("Не задан BOT_TOKEN.")
 
     await db.init()
 
@@ -82,27 +76,23 @@ async def main() -> None:
         await cb.answer()
 
     await bot.set_my_commands([
-        BotCommand(command="start",      description="Главное меню"),
-        BotCommand(command="farm",       description="Фарм и боссы"),
-        BotCommand(command="eggs",       description="Яйца (Spawn, Fantasy, Golden, Limited)"),
-        BotCommand(command="inv",        description="Инвентарь, фильтры и Equip Best"),
-        BotCommand(command="machines",   description="Golden, Fusing, Rainbow, Upgrades"),
-        BotCommand(command="enchant",    description="Зачарование питомцев"),
-        BotCommand(command="biomes",     description="Миры и биомы"),
-        BotCommand(command="top",        description="Топы и ранги"),
-        BotCommand(command="gamepasses", description="Геймпассы"),
-        BotCommand(command="trade",      description="Обмен с игроками"),
-        BotCommand(command="quests",     description="Квесты и достижения"),
-        BotCommand(command="profile",    description="Профиль"),
+        BotCommand(command="start",     description="Главное меню"),
+        BotCommand(command="farm",      description="Фарм и боссы"),
+        BotCommand(command="eggs",      description="Магазин яиц"),
+        BotCommand(command="inv",       description="Инвентарь"),
+        BotCommand(command="machines",  description="Машины"),
+        BotCommand(command="enchant",   description="Зачарование питомцев"),
+        BotCommand(command="biomes",    description="Миры и биомы"),
+        BotCommand(command="top",       description="Топы и ранги"),
+        BotCommand(command="shop",      description="Геймпассы и Exclusive петы"),
+        BotCommand(command="trade",     description="Обмен с игроками"),
+        BotCommand(command="quests",    description="Квесты и достижения"),
+        BotCommand(command="updatelog", description="История обновлений"),
+        BotCommand(command="profile",   description="Профиль"),
     ])
 
     me = await bot.get_me()
-    logger.info(
-        "🐾 PSX Bot @%s (%s — Spawn + Fantasy I–II) запущен! Rich UI: %s",
-        me.username,
-        config.BOT_VERSION,
-        config.USE_RICH_MESSAGES,
-    )
+    logger.info("PSX Bot @%s (%s) запущен | Rich UI: %s", me.username, config.BOT_VERSION, config.USE_RICH_MESSAGES)
 
     try:
         await dp.start_polling(bot)

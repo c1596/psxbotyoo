@@ -1,4 +1,4 @@
-"""Асинхронная SQLite-база (aiosqlite) для PSX Bot v2.0 с автомиграцией из v1.0."""
+"""Асинхронная SQLite-база (aiosqlite) для PSX Bot v2.2."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import aiosqlite
 
 import config
-from data_world import PETS
+from data_world import INITIAL_UPDATE_LOGS, PETS
 
 DEFAULT_SETTINGS: Dict[str, str] = {
     "visits": "0",
@@ -20,18 +20,8 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "srv_coins_mult": "1", "srv_coins_until": "0",
     "srv_gems_mult": "1", "srv_gems_until": "0",
     "srv_shiny_mult": "1", "srv_shiny_until": "0",
-    "lim_egg_active": "0",
-    "lim_egg_name": "🩷 Cosmic Exclusive Egg",
-    "lim_egg_price": "25000",
-    "lim_egg_huge": "huge_pegasus",
-    "lim_egg_until": "0",
-    "stock_huge_active": "0",
-    "stock_huge_id": "huge_festive_cat",
-    "stock_huge_total": "25",
-    "stock_huge_left": "25",
-    "stock_huge_chance": "0.15",
     "enchant_cost_gems": "10000",
-    "shiny_base_pct": "1.5",
+    "shiny_base_pct": "1.2",
 }
 
 
@@ -57,7 +47,7 @@ class Database:
                     fantasy_coins INTEGER DEFAULT 0,
                     diamonds INTEGER DEFAULT 100,
                     total_earned INTEGER DEFAULT 0,
-                    team_power_cached INTEGER DEFAULT 10,
+                    team_power_cached INTEGER DEFAULT 2,
                     current_biome TEXT DEFAULT 'town',
                     unlocked_biomes_json TEXT DEFAULT '["town"]',
                     dominus_gate INTEGER DEFAULT 0,
@@ -68,7 +58,7 @@ class Database:
                     target_hp_json TEXT DEFAULT '{}',
                     stats_json TEXT DEFAULT '{}',
                     achievements_json TEXT DEFAULT '[]',
-                    magma_hp INTEGER DEFAULT 180000000,
+                    magma_hp INTEGER DEFAULT 100000000,
                     afk_biome TEXT DEFAULT '',
                     afk_started_at INTEGER DEFAULT 0,
                     last_rank_claim INTEGER DEFAULT 0,
@@ -125,7 +115,7 @@ class Database:
                     name TEXT NOT NULL,
                     max_hp INTEGER NOT NULL,
                     cur_hp INTEGER NOT NULL,
-                    reward_gems INTEGER DEFAULT 25000,
+                    reward_gems INTEGER DEFAULT 12000,
                     huge_id TEXT DEFAULT 'huge_crystal_dog',
                     active INTEGER DEFAULT 1,
                     expires_at INTEGER DEFAULT 0,
@@ -155,6 +145,14 @@ class Database:
                     PRIMARY KEY (code, user_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS update_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    version TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at INTEGER DEFAULT 0
+                );
+
                 CREATE TABLE IF NOT EXISTS admin_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     admin_id INTEGER NOT NULL,
@@ -171,7 +169,7 @@ class Database:
             u_cols = {r[1] for r in await (await conn.execute("PRAGMA table_info(users)")).fetchall()}
             for col_name, col_def in (
                 ("fantasy_coins", "INTEGER DEFAULT 0"),
-                ("team_power_cached", "INTEGER DEFAULT 10"),
+                ("team_power_cached", "INTEGER DEFAULT 2"),
                 ("fantasy_unlocked", "INTEGER DEFAULT 0"),
                 ("gamepasses_json", "TEXT DEFAULT '[]'"),
                 ("target_hp_json", "TEXT DEFAULT '{}'"),
@@ -188,14 +186,50 @@ class Database:
 
             for k, v in DEFAULT_SETTINGS.items():
                 await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+
+            # Выключаем устаревшие ивентовые ключи, если остались от v2.0
+            await conn.execute("DELETE FROM settings WHERE key IN ('stock_huge_active', 'lim_egg_active')")
+
             await conn.execute(
                 "INSERT OR IGNORE INTO promo_codes (code, rew_kind, rew_val, max_uses, used_count, active) "
                 "VALUES ('SPAWN2021', 'diamonds', 2500, 0, 0, 1)"
             )
             await conn.execute(
                 "INSERT OR IGNORE INTO promo_codes (code, rew_kind, rew_val, max_uses, used_count, active) "
-                "VALUES ('FANTASY20', 'diamonds', 10000, 0, 0, 1)"
+                "VALUES ('FANTASY20', 'diamonds', 8000, 0, 0, 1)"
             )
+
+            base_ts = int(time.time()) - len(INITIAL_UPDATE_LOGS) * 60
+            for idx, (ver, title, body) in enumerate(INITIAL_UPDATE_LOGS):
+                await conn.execute(
+                    "INSERT OR IGNORE INTO update_logs (version, title, body, created_at) VALUES (?, ?, ?, ?)",
+                    (ver, title, body, base_ts + idx * 60),
+                )
+
+            await conn.commit()
+        await self.reload_settings()
+
+    async def wipe_database(self) -> None:
+        """Полный сброс игровых данных (для бета-теста). Историю обновлений и промокоды сохраняет."""
+        async with aiosqlite.connect(self.path) as conn:
+            for tbl in (
+                "users",
+                "user_pets",
+                "pet_collection",
+                "pet_exists",
+                "user_boosts",
+                "daily_quests_progress",
+                "server_boss",
+                "server_boss_hits",
+                "promo_uses",
+                "admin_logs",
+                "settings",
+            ):
+                await conn.execute(f"DELETE FROM {tbl}")
+            await conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('user_pets', 'server_boss', 'admin_logs')")
+            await conn.execute("UPDATE promo_codes SET used_count = 0")
+            for k, v in DEFAULT_SETTINGS.items():
+                await conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, v))
             await conn.commit()
         await self.reload_settings()
 
@@ -234,6 +268,28 @@ class Database:
         await self.set_setting(key, nxt)
         return nxt
 
+    # -------------------- ИСТОРИЯ ОБНОВЛЕНИЙ (/updatelog) --------------------
+
+    async def list_update_logs(self) -> List[Dict[str, Any]]:
+        async with aiosqlite.connect(self.path) as conn:
+            conn.row_factory = aiosqlite.Row
+            rows = await (await conn.execute("SELECT * FROM update_logs ORDER BY id DESC")).fetchall()
+            return [dict(r) for r in rows]
+
+    async def get_update_log(self, log_id: int) -> Optional[Dict[str, Any]]:
+        async with aiosqlite.connect(self.path) as conn:
+            conn.row_factory = aiosqlite.Row
+            r = await (await conn.execute("SELECT * FROM update_logs WHERE id = ?", (log_id,))).fetchone()
+            return dict(r) if r else None
+
+    async def add_update_log(self, version: str, title: str, body: str) -> None:
+        async with aiosqlite.connect(self.path) as conn:
+            await conn.execute(
+                "INSERT OR REPLACE INTO update_logs (version, title, body, created_at) VALUES (?, ?, ?, ?)",
+                (version.strip()[:24], title.strip()[:80], body.strip()[:2000], int(time.time())),
+            )
+            await conn.commit()
+
     # -------------------- ПОЛЬЗОВАТЕЛИ --------------------
 
     async def ensure_user(self, uid: int, username: str = "", full_name: str = "") -> Tuple[Dict[str, Any], bool]:
@@ -255,7 +311,7 @@ class Database:
             is_adm = 1 if (config.OWNER_ID and uid == config.OWNER_ID) else 0
             await conn.execute(
                 "INSERT INTO users (user_id, username, full_name, coins, fantasy_coins, diamonds, team_power_cached, magma_hp, is_admin, created_at) "
-                "VALUES (?, ?, ?, 1000, 0, 100, 10, ?, ?, ?)",
+                "VALUES (?, ?, ?, 1000, 0, 100, 2, ?, ?, ?)",
                 (uid, uname, fname, config.MAGMA_CHEST_MAX_HP, is_adm, now),
             )
             await conn.execute(
@@ -338,10 +394,10 @@ class Database:
         except Exception:
             cur = []
         if gp_key in cur:
-            return False, "Этот геймпасс уже куплен!"
+            return False, "Этот геймпасс уже куплен."
         cur.append(gp_key)
         await self.update_user(uid, gamepasses_json=json.dumps(sorted(set(cur))))
-        return True, "✅ Геймпасс успешно активирован!"
+        return True, "Геймпасс активирован."
 
     async def revoke_gamepass(self, uid: int, gp_key: str) -> None:
         u = await self.get_user(uid)
@@ -430,7 +486,7 @@ class Database:
             cur = await conn.execute(
                 "INSERT INTO user_pets (user_id, pet_id, tier, is_shiny, is_locked, equipped, enchant, serial_num, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (uid, pet_id, tier, int(is_shiny), 1 if rar == "huge" else 0, int(equipped), enchant, serial, now),
+                (uid, pet_id, tier, int(is_shiny), 1 if rar in ("huge", "exclusive") else 0, int(equipped), enchant, serial, now),
             )
             iid = int(cur.lastrowid)
             await conn.execute("INSERT OR IGNORE INTO pet_collection (user_id, entry_key) VALUES (?, ?)", (uid, f"{pet_id}:{tier}"))
@@ -484,14 +540,14 @@ class Database:
             r1 = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (u1,))).fetchone()
             r2 = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (u2,))).fetchone()
             if not r1 or not r2 or int(r1["diamonds"]) < g1 or int(r2["diamonds"]) < g2:
-                return False, "У одного из игроков не хватает 💎 Diamonds!"
+                return False, "У одного из игроков не хватает гемов."
             for owner, pids in ((u1, p1_ids), (u2, p2_ids)):
                 for pid in pids:
                     pr = await (await conn.execute(
                         "SELECT id, user_id, equipped, is_locked FROM user_pets WHERE id = ?", (pid,)
                     )).fetchone()
                     if not pr or int(pr["user_id"]) != owner or int(pr["equipped"]) or int(pr["is_locked"]):
-                        return False, "Один из питомцев уже недоступен (надет или под 🔒 замком)!"
+                        return False, "Один из питомцев уже недоступен."
 
             if g1 > 0:
                 await conn.execute("UPDATE users SET diamonds = diamonds - ? WHERE user_id = ?", (g1, u1))
@@ -510,7 +566,7 @@ class Database:
                 if pr:
                     await conn.execute("INSERT OR IGNORE INTO pet_collection (user_id, entry_key) VALUES (?, ?)", (u1, f"{pr['pet_id']}:{pr['tier']}"))
             await conn.commit()
-            return True, "🤝 Обмен успешно завершён!"
+            return True, "Обмен завершён."
 
     async def get_collection_entries(self, uid: int) -> Set[str]:
         async with aiosqlite.connect(self.path) as conn:
@@ -543,13 +599,13 @@ class Database:
         async with aiosqlite.connect(self.path) as conn:
             r = await (await conn.execute("SELECT qty, active_until FROM user_boosts WHERE user_id = ? AND boost_key = ?", (uid, boost_key))).fetchone()
             if not r or int(r[0] or 0) <= 0:
-                return False, "У вас нет этого буста!"
+                return False, "У вас нет этого буста."
             nxt = max(now, int(r[1] or 0)) + int(dur_sec)
             await conn.execute("UPDATE user_boosts SET qty = qty - 1, active_until = ? WHERE user_id = ? AND boost_key = ?", (nxt, uid, boost_key))
             await conn.commit()
-            return True, f"✅ Буст активирован (+{dur_sec // 60} мин)!"
+            return True, f"Буст активирован (+{dur_sec // 60}м)."
 
-    # -------------------- СЕРВЕРНЫЙ БОСС-СУНДУК --------------------
+    # -------------------- СЕРВЕРНЫЙ БОСС --------------------
 
     async def get_active_server_boss(self) -> Optional[Dict[str, Any]]:
         now = int(time.time())
@@ -561,7 +617,7 @@ class Database:
             )).fetchone()
             return dict(r) if r else None
 
-    async def spawn_server_boss(self, name: str, max_hp: int, reward_gems: int = 35_000, huge_id: str = "huge_crystal_dog", dur_min: int = 30) -> int:
+    async def spawn_server_boss(self, name: str, max_hp: int, reward_gems: int = 12_000, huge_id: str = "huge_crystal_dog", dur_min: int = 30) -> int:
         now = int(time.time())
         async with aiosqlite.connect(self.path) as conn:
             await conn.execute("UPDATE server_boss SET active = 0 WHERE active = 1")
@@ -585,12 +641,12 @@ class Database:
             )).fetchall()
             return [dict(r) for r in rows]
 
-    # -------------------- ПРОМОКОДЫ, ТОПЫ (МОНЕТЫ / ГЕМЫ / СИЛА), АДМИН-ЛОГИ --------------------
+    # -------------------- ПРОМОКОДЫ, ТОПЫ И ЛОГИ --------------------
 
     async def redeem_promo(self, uid: int, code: str) -> Tuple[bool, str]:
         clean = (code or "").strip().upper()
         if not clean:
-            return False, "Введите промокод!"
+            return False, "Введите промокод."
         async with aiosqlite.connect(self.path) as conn:
             conn.row_factory = aiosqlite.Row
             p = await (await conn.execute("SELECT * FROM promo_codes WHERE UPPER(code) = ? AND active = 1", (clean,))).fetchone()
@@ -600,21 +656,21 @@ class Database:
                 return False, "Лимит активаций исчерпан."
             used = await (await conn.execute("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (p["code"], uid))).fetchone()
             if used:
-                return False, "Вы уже активировали этот промокод!"
+                return False, "Вы уже активировали этот промокод."
             kind, val = str(p["rew_kind"]), int(p["rew_val"])
             await conn.execute("INSERT INTO promo_uses (code, user_id) VALUES (?, ?)", (p["code"], uid))
             await conn.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE code = ?", (p["code"],))
             if kind == "coins":
                 await conn.execute("UPDATE users SET coins = coins + ? WHERE user_id = ?", (val, uid))
-                lbl = f"+{val:,} 💰 Coins"
+                lbl = f"+{val:,} 💰"
             elif kind == "fantasy_coins":
                 await conn.execute("UPDATE users SET fantasy_coins = fantasy_coins + ? WHERE user_id = ?", (val, uid))
-                lbl = f"+{val:,} 🌟 Fantasy Coins"
+                lbl = f"+{val:,} 🌟"
             else:
                 await conn.execute("UPDATE users SET diamonds = diamonds + ? WHERE user_id = ?", (val, uid))
-                lbl = f"+{val:,} 💎 Diamonds"
+                lbl = f"+{val:,} 💎"
             await conn.commit()
-            return True, f"🎟 Промокод {p['code']} активирован: {lbl}!"
+            return True, f"Промокод {p['code']}: {lbl}"
 
     async def create_promo(self, code: str, kind: str, val: int, max_uses: int = 0) -> None:
         async with aiosqlite.connect(self.path) as conn:
