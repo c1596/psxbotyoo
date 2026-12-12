@@ -1,4 +1,4 @@
-"""Конфигурация PSX Bot v2.0 (Spawn World + Fantasy World I & II)."""
+"""Конфигурация PSX Bot v2.1."""
 
 from __future__ import annotations
 
@@ -21,13 +21,13 @@ OWNER_ID: int = int(_raw_owner) if _raw_owner.isdigit() else 0
 DB_PATH: str = (os.getenv("DB_PATH") or str(BASE_DIR / "psx_game.db")).strip()
 USE_RICH_MESSAGES: bool = (os.getenv("USE_RICH_MESSAGES", "1").strip().lower() not in ("0", "false", "no"))
 
-BOT_VERSION = "v2.0"
+BOT_VERSION = "v2.1"
 AFK_MAX_MINUTES = 20
 RANK_REWARD_COOLDOWN_SEC = 6 * 3600
 VIP_CHEST_COOLDOWN_SEC = 4 * 3600
-FARM_CLICK_CD_SEC = 0.75
+FARM_CLICK_CD_SEC = 0.85
+SAFE_CLICK_CD_SEC = 10.0
 
-# Здоровье личных Босс-сундуков локаций
-MAGMA_CHEST_MAX_HP = 180_000_000
-ANCIENT_CHEST_MAX_HP = 600_000_000_000
-HAUNTED_CHEST_MAX_HP = 25_000_000_000_000
+MAGMA_CHEST_MAX_HP = 120_000_000
+ANCIENT_CHEST_MAX_HP = 1_800_000_000
+HAUNTED_CHEST_MAX_HP = 45_000_000_000

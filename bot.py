@@ -49,7 +49,7 @@ class AccessAndActivityMiddleware(BaseMiddleware):
                     return None
                 if db.cfg_int("maintenance") == 1:
                     if isinstance(event, Message):
-                        await event.answer("🛠 <b>Идут техработы!</b> Скоро вернёмся с обновлением.")
+                        await event.answer("Техработы. Попробуйте чуть позже.")
                     elif isinstance(event, CallbackQuery):
                         await event.answer("🛠 Идут техработы, попробуйте чуть позже!", show_alert=True)
                     return None
@@ -82,18 +82,18 @@ async def main() -> None:
         await cb.answer()
 
     await bot.set_my_commands([
-        BotCommand(command="start",      description="Главное меню PSX v2.0"),
-        BotCommand(command="farm",       description="Фарм биома, Залп ×5 и Боссы"),
+        BotCommand(command="start",      description="Главное меню"),
+        BotCommand(command="farm",       description="Фарм и боссы"),
         BotCommand(command="eggs",       description="Яйца (Spawn, Fantasy, Golden, Limited)"),
         BotCommand(command="inv",        description="Инвентарь, фильтры и Equip Best"),
         BotCommand(command="machines",   description="Golden, Fusing, Rainbow, Upgrades"),
-        BotCommand(command="enchant",    description="🔮 Enchanting Circle (13 чар + Авторолл)"),
-        BotCommand(command="biomes",     description="Карта: Spawn World + Fantasy World I–II"),
-        BotCommand(command="top",        description="Топы (Монеты / Гемы / Сила) и Ранги"),
-        BotCommand(command="gamepasses", description="🎫 Геймпассы (за ⭐ Stars и 💎 Gems)"),
-        BotCommand(command="trade",      description="🤝 P2P-трейд питомцами и гемами"),
-        BotCommand(command="quests",     description="☀️ Ежедневные квесты и Достижения"),
-        BotCommand(command="profile",    description="👤 Профиль и промокоды"),
+        BotCommand(command="enchant",    description="Зачарование питомцев"),
+        BotCommand(command="biomes",     description="Миры и биомы"),
+        BotCommand(command="top",        description="Топы и ранги"),
+        BotCommand(command="gamepasses", description="Геймпассы"),
+        BotCommand(command="trade",      description="Обмен с игроками"),
+        BotCommand(command="quests",     description="Квесты и достижения"),
+        BotCommand(command="profile",    description="Профиль"),
     ])
 
     me = await bot.get_me()

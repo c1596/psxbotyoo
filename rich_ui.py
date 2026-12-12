@@ -143,7 +143,7 @@ def blocks_to_fallback(blocks: Sequence[Dict[str, Any]]) -> Tuple[str, Optional[
         elif btype == "table":
             cells = blk.get("cells") or []
             if lines:
-                lines.append("━━━━━━━━━━━━━━━━━━")
+                lines.append("──────────")
             for r_idx, row in enumerate(cells):
                 parts = [_rt_to_html(c.get("text", "")) for c in row]
                 if len(parts) == 2 and not row[0].get("is_header"):
@@ -151,8 +151,8 @@ def blocks_to_fallback(blocks: Sequence[Dict[str, Any]]) -> Tuple[str, Optional[
                 else:
                     lines.append(" | ".join(parts))
                 if r_idx == 0 and row and row[0].get("is_header"):
-                    lines.append("──────────────────")
-            lines.append("━━━━━━━━━━━━━━━━━━")
+                    lines.append("----------")
+            lines.append("──────────")
         elif btype == "buttons":
             row_btns: List[InlineKeyboardButton] = []
             for b in blk.get("buttons") or []:
