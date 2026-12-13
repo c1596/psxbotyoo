@@ -459,18 +459,113 @@ COLLECTION_MILESTONES: List[Tuple[int, str, str]] = [
     (65, "luck", "+0.25 удачи в яйцах"),
 ]
 
-ACHIEVEMENTS: List[Tuple[str, str, int, str, int, int, Optional[str]]] = [
-    ("brk_25",   "breaks",   25,  "Сломать 25 целей",          1_600,  1, None),
-    ("brk_200",  "breaks",  200,  "Сломать 200 целей",         7_500,  2, None),
-    ("egg_30",   "hatches",  30,  "Вылупить 30 яиц",           2_000,  1, None),
-    ("egg_250",  "hatches", 250,  "Вылупить 250 яиц",         12_000,  2, None),
-    ("gold_5",   "goldens",   5,  "Сделать 5 Golden петов",    4_000,  1, None),
-    ("rb_3",     "rainbows",  3,  "Сделать 3 Rainbow петов",  12_500,  2, None),
-    ("ench_10",  "enchants", 10,  "Зачаровать петов 10 раз",  16_000,  2, None),
-    ("boss_3",   "bosses",    3,  "Разбить 3 босс-сундука",   20_000,  2, None),
-    ("fant_1",   "fantasy",   1,  "Открыть Fantasy World",    26_000,  3, "ach_dragon"),
-    ("huge_1",   "huges",     1,  "Выбить 1 Huge-питомца",    45_000,  3, None),
+# Категории и уровни сложности достижений (канон PSX 2021)
+ACH_CATEGORIES: List[Tuple[str, str]] = [
+    ("eggs",     "🥚 Яйца"),
+    ("farm",     "⛏ Фарм"),
+    ("machines", "🏭 Машины"),
+    ("progress", "🔮 Улучшения"),
+    ("worlds",   "🌍 Миры"),
 ]
+
+ACH_DIFFICULTIES: Dict[str, Tuple[str, str]] = {
+    "ezpz":   ("🟢", "EZPZ"),
+    "easy":   ("🔵", "Easy"),
+    "med":    ("🟣", "Med"),
+    "hard":   ("🟠", "Hard"),
+    "insane": ("🔴", "Insane"),
+}
+
+# 50 каноничных достижений PSX 2021:
+# {id, cat, diff, stat, target, name, desc, rew: {coins, fcoins, gems, inv_slots, equip_slots, boost:(key,qty), pet}}
+ACHIEVEMENTS: List[Dict[str, Any]] = [
+    # --- 🥚 ЯЙЦА (13) ---
+    {"id": "egg_op1", "cat": "eggs", "diff": "ezpz",   "stat": "hatches",    "target": 3,    "name": "Egg Opener",     "desc": "Открыть 3 яйца",          "rew": {"coins": 500}},
+    {"id": "egg_op2", "cat": "eggs", "diff": "ezpz",   "stat": "hatches",    "target": 8,    "name": "Egg Opener II",  "desc": "Открыть 8 яиц",           "rew": {"coins": 1_500}},
+    {"id": "egg_op3", "cat": "eggs", "diff": "easy",   "stat": "hatches",    "target": 18,   "name": "Egg Opener III", "desc": "Открыть 18 яиц",          "rew": {"coins": 5_000}},
+    {"id": "egg_pro", "cat": "eggs", "diff": "easy",   "stat": "hatches",    "target": 50,   "name": "Egg Pro",        "desc": "Открыть 50 яиц",          "rew": {"gems": 2_500}},
+    {"id": "egg_elt", "cat": "eggs", "diff": "med",    "stat": "hatches",    "target": 150,  "name": "Egg Elite",      "desc": "Открыть 150 яиц",         "rew": {"gems": 10_000, "boost": ("super_lucky", 1)}},
+    {"id": "egg_chm", "cat": "eggs", "diff": "hard",   "stat": "hatches",    "target": 500,  "name": "Egg Champion",   "desc": "Открыть 500 яиц",         "rew": {"gems": 35_000, "boost": ("ultra_lucky", 1)}},
+    {"id": "egg_lg1", "cat": "eggs", "diff": "hard",   "stat": "hatches",    "target": 750,  "name": "Egg Legend",     "desc": "Открыть 750 яиц",         "rew": {"inv_slots": 10}},
+    {"id": "egg_lg2", "cat": "eggs", "diff": "hard",   "stat": "hatches",    "target": 1250, "name": "Egg Legend II",  "desc": "Открыть 1 250 яиц",       "rew": {"inv_slots": 15}},
+    {"id": "egg_lg3", "cat": "eggs", "diff": "insane", "stat": "hatches",    "target": 2500, "name": "Egg Legend III", "desc": "Открыть 2 500 яиц",       "rew": {"inv_slots": 20}},
+    {"id": "rar_egg", "cat": "eggs", "diff": "easy",   "stat": "hatch_rare", "target": 1,    "name": "Rare Egg!",      "desc": "Вылупить Rare пета",      "rew": {"gems": 1_000}},
+    {"id": "epc_egg", "cat": "eggs", "diff": "med",    "stat": "hatch_epic", "target": 1,    "name": "Epic Egg!",      "desc": "Вылупить Epic пета",      "rew": {"gems": 2_500}},
+    {"id": "leg_egg", "cat": "eggs", "diff": "hard",   "stat": "hatch_leg",  "target": 1,    "name": "Legendary Egg!", "desc": "Вылупить Legendary пета", "rew": {"gems": 10_000}},
+    {"id": "myt_egg", "cat": "eggs", "diff": "insane", "stat": "hatch_myth", "target": 1,    "name": "Mythical Egg!",  "desc": "Вылупить Mythical пета",  "rew": {"gems": 50_000, "boost": ("ultra_lucky", 2)}},
+
+    # --- ⛏ ФАРМ (12) ---
+    {"id": "coin_1",  "cat": "farm", "diff": "ezpz",   "stat": "coins_broken",  "target": 20,   "name": "Coin Collector", "desc": "Сломать 20 кучек монет",   "rew": {"gems": 100}},
+    {"id": "coin_2",  "cat": "farm", "diff": "easy",   "stat": "coins_broken",  "target": 250,  "name": "Coin Pro",       "desc": "Сломать 250 кучек монет",  "rew": {"gems": 1_250, "boost": ("triple_coins", 1)}},
+    {"id": "coin_3",  "cat": "farm", "diff": "med",    "stat": "coins_broken",  "target": 1000, "name": "Coin Elite",     "desc": "Сломать 1 000 кучек",      "rew": {"gems": 7_500, "boost": ("triple_coins", 2)}},
+    {"id": "crt_1",   "cat": "farm", "diff": "easy",   "stat": "crates_broken", "target": 10,   "name": "Crates I",       "desc": "Сломать 10 ящиков",        "rew": {"gems": 200}},
+    {"id": "crt_2",   "cat": "farm", "diff": "easy",   "stat": "crates_broken", "target": 50,   "name": "Crates II",      "desc": "Сломать 50 ящиков",        "rew": {"gems": 1_200}},
+    {"id": "crt_3",   "cat": "farm", "diff": "med",    "stat": "crates_broken", "target": 250,  "name": "Crates III",     "desc": "Сломать 250 ящиков",       "rew": {"gems": 8_000, "boost": ("triple_damage", 1)}},
+    {"id": "safe_1",  "cat": "farm", "diff": "easy",   "stat": "safes_broken",  "target": 10,   "name": "Safes I",        "desc": "Сломать 10 сейфов",        "rew": {"gems": 250}},
+    {"id": "safe_2",  "cat": "farm", "diff": "med",    "stat": "safes_broken",  "target": 50,   "name": "Safes II",       "desc": "Сломать 50 сейфов",        "rew": {"gems": 1_500, "boost": ("super_lucky", 1)}},
+    {"id": "safe_3",  "cat": "farm", "diff": "hard",   "stat": "safes_broken",  "target": 250,  "name": "Safes III",      "desc": "Сломать 250 сейфов",       "rew": {"gems": 10_000, "inv_slots": 10}},
+    {"id": "boss_3",  "cat": "farm", "diff": "easy",   "stat": "bosses",        "target": 3,    "name": "Chests I",       "desc": "Сломать 3 босс-сундука",   "rew": {"gems": 1_000, "boost": ("triple_damage", 1)}},
+    {"id": "chst_2",  "cat": "farm", "diff": "med",    "stat": "bosses",        "target": 15,   "name": "Chests II",      "desc": "Сломать 15 босс-сундуков", "rew": {"gems": 8_000, "boost": ("triple_coins", 2)}},
+    {"id": "chst_3",  "cat": "farm", "diff": "hard",   "stat": "bosses",        "target": 50,   "name": "Chests III",     "desc": "Сломать 50 босс-сундуков", "rew": {"gems": 35_000, "inv_slots": 15}},
+
+    # --- 🏭 МАШИНЫ (13) ---
+    {"id": "gld_1",   "cat": "machines", "diff": "easy", "stat": "goldens",       "target": 1,  "name": "It's Gold",         "desc": "Сделать 1 Golden пета",          "rew": {"gems": 250}},
+    {"id": "gold_5",  "cat": "machines", "diff": "easy", "stat": "goldens",       "target": 5,  "name": "More Gold",         "desc": "Сделать 5 Golden петов",         "rew": {"gems": 750}},
+    {"id": "gld_25",  "cat": "machines", "diff": "med",  "stat": "goldens",       "target": 25, "name": "Gold Addict",       "desc": "Сделать 25 Golden петов",        "rew": {"gems": 2_500}},
+    {"id": "gld_13",  "cat": "machines", "diff": "easy", "stat": "gold_13",       "target": 1,  "name": "Lucky",             "desc": "Golden с 13% шансом (1 пет)",    "rew": {"gems": 1_000, "boost": ("super_lucky", 1)}},
+    {"id": "all_in",  "cat": "machines", "diff": "hard", "stat": "gold_leg_13",   "target": 1,  "name": "Going All In",      "desc": "Legendary Golden с 13% шансом",  "rew": {"inv_slots": 20}},
+    {"id": "unlk_1",  "cat": "machines", "diff": "easy", "stat": "machine_fails", "target": 5,  "name": "Unlucky",           "desc": "5 неудач в Golden/Rainbow",      "rew": {"gems": 750}},
+    {"id": "unlk_2",  "cat": "machines", "diff": "med",  "stat": "machine_fails", "target": 25, "name": "Very Unlucky",      "desc": "25 неудач в Golden/Rainbow",     "rew": {"gems": 5_000}},
+    {"id": "rb_1",    "cat": "machines", "diff": "med",  "stat": "rainbows",      "target": 1,  "name": "Taste the Rainbow", "desc": "Сделать 1 Rainbow пета",         "rew": {"gems": 1_500}},
+    {"id": "rb_10",   "cat": "machines", "diff": "hard", "stat": "rainbows",      "target": 10, "name": "Rainbow Pro",       "desc": "Сделать 10 Rainbow петов",       "rew": {"gems": 12_000, "boost": ("ultra_lucky", 1)}},
+    {"id": "rflush",  "cat": "machines", "diff": "hard", "stat": "rb_leg_13",     "target": 1,  "name": "Royal Flush",       "desc": "Legendary Rainbow с 13% шансом", "rew": {"inv_slots": 20}},
+    {"id": "fus_1",   "cat": "machines", "diff": "easy", "stat": "fuses",         "target": 1,  "name": "Mad Scientist",     "desc": "Слить петов в Fusing 1 раз",     "rew": {"gems": 250}},
+    {"id": "fus_15",  "cat": "machines", "diff": "med",  "stat": "fuses",         "target": 15, "name": "Frankenstein",      "desc": "Использовать Fusing 15 раз",     "rew": {"gems": 3_500}},
+    {"id": "chosen",  "cat": "machines", "diff": "hard", "stat": "fuse_leg",      "target": 1,  "name": "The Chosen One",    "desc": "Получить Legendary из Fusing",   "rew": {"inv_slots": 10}},
+
+    # --- 🔮 УЛУЧШЕНИЯ И ЧАРЫ (6) ---
+    {"id": "upg_3",   "cat": "progress", "diff": "easy", "stat": "upgrades_bought", "target": 3,  "name": "Self Improvement", "desc": "Купить 3 улучшения (Forest)",   "rew": {"gems": 500}},
+    {"id": "upg_5",   "cat": "progress", "diff": "easy", "stat": "upgrades_bought", "target": 5,  "name": "Big Gains",        "desc": "Купить 5 улучшений (Forest)",   "rew": {"gems": 2_000}},
+    {"id": "upg_10",  "cat": "progress", "diff": "med",  "stat": "upgrades_bought", "target": 10, "name": "Perfection",       "desc": "Купить 10 улучшений (Forest)",  "rew": {"gems": 5_000, "boost": ("triple_damage", 1)}},
+    {"id": "enc_1",   "cat": "progress", "diff": "easy", "stat": "enchants",        "target": 1,  "name": "Wizard",           "desc": "Зачаровать пета 1 раз",         "rew": {"gems": 1_000}},
+    {"id": "ench_10", "cat": "progress", "diff": "med",  "stat": "enchants",        "target": 15, "name": "Enchanter",        "desc": "Зачаровать петов 15 раз",       "rew": {"gems": 10_000}},
+    {"id": "bmagic",  "cat": "progress", "diff": "hard", "stat": "ench_unique",     "target": 1,  "name": "Black Magic",      "desc": "Выбить Unique-чару в крутке",   "rew": {"gems": 20_000, "boost": ("ultra_lucky", 1)}},
+
+    # --- 🌍 МИРЫ И ОСОБЫЕ (6) ---
+    {"id": "w_exp",   "cat": "worlds", "diff": "easy",   "stat": "spawn_biomes",   "target": 5, "name": "Explorer",          "desc": "Открыть 5 биомов Spawn",     "rew": {"coins": 50_000}},
+    {"id": "w_spwn",  "cat": "worlds", "diff": "med",    "stat": "spawn_biomes",   "target": 9, "name": "Spawn Master",      "desc": "Открыть все 9 биомов Spawn", "rew": {"coins": 5_000_000}},
+    {"id": "w_gate",  "cat": "worlds", "diff": "hard",   "stat": "dominus_gate",   "target": 1, "name": "The Forsaken Gate", "desc": "Открыть Dominus Gate",       "rew": {"coins": 666_666_666}},
+    {"id": "fant_1",  "cat": "worlds", "diff": "hard",   "stat": "fantasy",        "target": 1, "name": "Fantasy World!",    "desc": "Открыть Fantasy World",      "rew": {"pet": "ach_dragon", "fcoins": 50_000}},
+    {"id": "w_fant",  "cat": "worlds", "diff": "hard",   "stat": "fantasy_biomes", "target": 5, "name": "Island Hopper",     "desc": "Открыть 5 островов Fantasy", "rew": {"fcoins": 2_500_000, "inv_slots": 15}},
+    {"id": "huge_1",  "cat": "worlds", "diff": "insane", "stat": "huges",          "target": 1, "name": "Huge Hunter",       "desc": "Выбить 1 Huge Cat",          "rew": {"gems": 100_000, "equip_slots": 1}},
+]
+
+ACH_MAP: Dict[str, Dict[str, Any]] = {a["id"]: a for a in ACHIEVEMENTS}
+
+
+def fmt_ach_reward(ach: Dict[str, Any]) -> str:
+    """Короткая подпись награды достижения для таблиц и уведомлений."""
+    rew = ach.get("rew") or {}
+    parts: List[str] = []
+    if rew.get("coins"):
+        parts.append(f"+{fmt_num(rew['coins'])}💰")
+    if rew.get("fcoins"):
+        parts.append(f"+{fmt_num(rew['fcoins'])}🌟")
+    if rew.get("gems"):
+        parts.append(f"+{fmt_num(rew['gems'])}💎")
+    if rew.get("inv_slots"):
+        parts.append(f"+{int(rew['inv_slots'])}🎒")
+    if rew.get("equip_slots"):
+        parts.append(f"+{int(rew['equip_slots'])}🐾")
+    if rew.get("boost"):
+        bk, bq = rew["boost"]
+        bm = BOOSTS_META.get(bk, {"ico": "🧪", "name": bk})
+        parts.append(f"+{bq}{bm['ico']}")
+    if rew.get("pet"):
+        pm = PETS.get(rew["pet"], {"ico": "🏅", "name": rew["pet"]})
+        parts.append(f"{pm['ico']}{pm['name'].split()[0]}")
+    return " ".join(parts) if parts else "-"
+
 
 DAILY_QUESTS: List[Tuple[str, str, int, str, int, int]] = [
     ("dq_brk",  "breaks",  25, "Сломать 25 целей",           2_400, 1),

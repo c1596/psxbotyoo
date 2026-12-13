@@ -13,6 +13,10 @@ import aiosqlite
 import config
 from data_world import (
     ACHIEVEMENTS,
+    ACH_MAP,
+    FANTASY_ORDER,
+    SPAWN_ORDER,
+    fmt_ach_reward,
     BIOME_MAP,
     BOOSTS_META,
     DAILY_QUESTS,
@@ -197,6 +201,9 @@ def get_player_bonuses(
         inv_cap += 100
     if "super_storage" in gps:
         inv_cap += 500
+    _ach_inv, _ach_eq = get_ach_passive_bonuses(u)
+    inv_cap += _ach_inv
+    eq_slots += _ach_eq
 
     dmg_mult = (1.0 + up.get("pet_dmg", 0) * 0.12) * (1.10 if "hoverboard" in gps else 1.0) * ench["team_mult"]
     gems_mult = (1.0 + up.get("more_gems", 0) * 0.18) * (1.20 if "vip" in gps else 1.0) * ench["gems_mult"] * srv["gems"]
@@ -478,6 +485,9 @@ async def hit_biome_target(uid: int, biome_id: str, target_idx: int, hits: int =
 
     if breaks > 0:
         await db.inc_stat_and_quest(uid, "breaks", breaks)
+        if 0 <= target_idx <= 2:
+            _t_sk = ("coins_broken", "crates_broken", "safes_broken")[target_idx]
+            await db.inc_stat_and_quest(uid, _t_sk, breaks)
 
     crit_s = f" (крит x{crits})" if crits else ""
     if breaks > 0:
@@ -779,6 +789,10 @@ async def hatch_egg(
             if rar == "huge":
                 huge_hits.append(f"{TIERS[tier]['ico']} {PETS[picked_pid]['name']} #{sn:04d}".strip())
 
+    _rar_hits = {PETS[item["pet_id"]]["rar"] for item in results if item.get("pet_id") in PETS}
+    for _rk, _sk in (("rare", "hatch_rare"), ("epic", "hatch_epic"), ("legendary", "hatch_leg"), ("mythical", "hatch_myth")):
+        if _rk in _rar_hits:
+            await db.inc_stat_and_quest(uid, _sk, 1)
     await db.inc_stat_and_quest(uid, "hatches", qty)
     return True, f"Открыто {egg['name']}{' (Golden)' if golden else ''} x{qty}", {
         "results": results, "huges": huge_hits, "deleted": del_cnt,
@@ -995,7 +1009,15 @@ async def run_tier_machine(uid: int, pet_id: str, from_tier: str, count: int) ->
         await db.inc_stat_and_quest(uid, "goldens" if to_tier == "golden" else "rainbows", 1)
         if to_tier == "rainbow":
             await db.inc_stat_and_quest(uid, "goldens", 1)
+        if count == 1:
+            if to_tier == "golden":
+                await db.inc_stat_and_quest(uid, "gold_13", 1)
+                if meta["rar"] == "legendary":
+                    await db.inc_stat_and_quest(uid, "gold_leg_13", 1)
+            elif to_tier == "rainbow" and meta["rar"] == "legendary":
+                await db.inc_stat_and_quest(uid, "rb_leg_13", 1)
         return True, f"Успех ({chance}%): получен {TIERS[to_tier]['name']} {meta['name']}"
+    await db.inc_stat_and_quest(uid, "machine_fails", 1)
     return False, f"Неудача ({chance}%), {count} копий сгорели."
 
 
@@ -1037,6 +1059,9 @@ async def run_fusing_machine(uid: int, count: int = 3) -> Tuple[bool, str]:
     await db.delete_pets(uid, [int(p["id"]) for p in sacrificed])
     await db.add_pet(uid, best_pid, res_tier, is_shiny=0)
     m = PETS[best_pid]
+    await db.inc_stat_and_quest(uid, "fuses", 1)
+    if m["rar"] == "legendary":
+        await db.inc_stat_and_quest(uid, "fuse_leg", 1)
     return True, f"Fusing ({count}) -> {TIERS[res_tier]['ico']} {m['name']} ({fmt_num(m['power'] * t_m)})"
 
 
@@ -1067,6 +1092,8 @@ async def roll_pet_enchant(uid: int, inst_id: int) -> Tuple[bool, str]:
     await db.add_currency(uid, diamonds=-cost)
     await db.set_pet_enchant(uid, inst_id, new_ench)
     await db.inc_stat_and_quest(uid, "enchants", 1)
+    if any(ENCHANTS[k].get("unique") for k in parse_pet_enchants(new_ench)):
+        await db.inc_stat_and_quest(uid, "ench_unique", 1)
     await sync_team_power_cache(uid)
 
     names = [f"{ENCHANTS[k]['ico']} {ENCHANTS[k]['name']}" for k in parse_pet_enchants(new_ench)]
@@ -1094,29 +1121,133 @@ async def claim_daily_quest(uid: int, q_key: str) -> Tuple[bool, str]:
     return True, f"Квест «{title}» сдан: +{fmt_num(rew_g)}💎, буст: {', '.join(got_b)}"
 
 
+def get_ach_passive_bonuses(u: Optional[Dict[str, Any]]) -> Tuple[int, int]:
+    """Возвращает (доп. слоты инвентаря, доп. слоты команды) от всех забранных достижений."""
+    if not u:
+        return 0, 0
+    done = set(parse_json_list(u.get("achievements_json")))
+    inv_b, eq_b = 0, 0
+    for ak in done:
+        ach = ACH_MAP.get(ak)
+        if not ach:
+            continue
+        rew = ach.get("rew") or {}
+        inv_b += int(rew.get("inv_slots", 0))
+        eq_b += int(rew.get("equip_slots", 0))
+    return inv_b, eq_b
+
+
+def get_ach_progress_val(u: Dict[str, Any], stat_key: str, all_pets: Optional[List[Dict[str, Any]]] = None) -> int:
+    """Вычисляет текущий прогресс игрока по ключу достижения (вкл. динамические проверки)."""
+    stats = parse_json_dict(u.get("stats_json"))
+    if stat_key == "upgrades_bought":
+        return sum(parse_json_dict(u.get("upgrades_json")).values())
+    if stat_key == "spawn_biomes":
+        unl = set(parse_json_list(u.get("unlocked_biomes_json")))
+        return sum(1 for b in SPAWN_ORDER if b in unl)
+    if stat_key == "fantasy_biomes":
+        unl = set(parse_json_list(u.get("unlocked_biomes_json")))
+        return sum(1 for b in FANTASY_ORDER if b in unl)
+    if stat_key == "dominus_gate":
+        return 1 if int(u.get("dominus_gate") or 0) == 1 else 0
+    if stat_key == "fantasy":
+        return 1 if int(u.get("fantasy_unlocked") or 0) == 1 else 0
+    if stat_key == "huges":
+        cur_h = sum(1 for p in (all_pets or []) if str(p.get("pet_id", "")).startswith("huge_"))
+        return max(int(stats.get("huges", 0)), cur_h)
+    return int(stats.get(stat_key, 0))
+
+
 async def claim_achievement(uid: int, ach_key: str) -> Tuple[bool, str]:
-    spec = next((a for a in ACHIEVEMENTS if a[0] == ach_key), None)
-    if not spec:
+    ach = ACH_MAP.get(ach_key)
+    if not ach:
         return False, "Достижение не найдено."
-    _, sk, tgt, title, rew_g, rew_b, pet_id = spec
     u = await db.get_user(uid)
-    done = parse_json_list((u or {}).get("achievements_json"))
+    if not u:
+        return False, "Игрок не найден."
+    done = parse_json_list(u.get("achievements_json"))
     if ach_key in done:
         return False, "Уже получено."
-    stats = parse_json_dict((u or {}).get("stats_json"))
-    have = int(stats.get(sk, 0))
-    if sk == "fantasy" and int((u or {}).get("fantasy_unlocked") or 0) == 1:
-        have = 1
+
+    all_pets = await db.get_pets(uid)
+    have = get_ach_progress_val(u, ach["stat"], all_pets)
+    tgt = int(ach["target"])
     if have < tgt:
         return False, f"Прогресс: {have}/{tgt}."
 
     done.append(ach_key)
     await db.update_user(uid, achievements_json=json.dumps(done))
-    await db.add_currency(uid, diamonds=rew_g)
-    for _ in range(rew_b):
-        await db.add_boost(uid, random.choice(list(BOOSTS_META.keys())), 1)
-    pet_note = ""
-    if pet_id and pet_id in PETS:
-        _, sn = await db.add_pet(uid, pet_id, "normal", enchant="charm")
-        pet_note = f" + {PETS[pet_id]['name']} #{sn:04d}"
-    return True, f"Достижение «{title}»: +{fmt_num(rew_g)}💎, +{rew_b} буст{pet_note}"
+
+    rew = ach.get("rew") or {}
+    c_add = int(rew.get("coins", 0))
+    fc_add = int(rew.get("fcoins", 0))
+    g_add = int(rew.get("gems", 0))
+    if c_add or fc_add or g_add:
+        await db.add_currency(uid, coins=c_add, fantasy_coins=fc_add, diamonds=g_add)
+    if rew.get("boost"):
+        bk, bq = rew["boost"]
+        await db.add_boost(uid, bk, int(bq))
+    if rew.get("pet") and rew["pet"] in PETS:
+        await db.add_pet(uid, rew["pet"], "normal", enchant="charm")
+    if rew.get("equip_slots") or rew.get("pet"):
+        await sync_team_power_cache(uid)
+
+    return True, f"Достижение «{ach['name']}»: {fmt_ach_reward(ach)}"
+
+
+async def claim_all_achievements(uid: int, cat: Optional[str] = None) -> Tuple[int, str]:
+    """Забирает все выполненные достижения (в выбранной категории или во всех сразу)."""
+    u = await db.get_user(uid)
+    if not u:
+        return 0, "Игрок не найден."
+    done = set(parse_json_list(u.get("achievements_json")))
+    all_pets = await db.get_pets(uid)
+
+    to_claim: List[str] = []
+    for ach in ACHIEVEMENTS:
+        if cat and ach["cat"] != cat:
+            continue
+        if ach["id"] in done:
+            continue
+        if get_ach_progress_val(u, ach["stat"], all_pets) >= int(ach["target"]):
+            to_claim.append(ach["id"])
+
+    if not to_claim:
+        return 0, "Нет готовых достижений для сбора."
+
+    claimed_cnt = 0
+    tot_c = tot_fc = tot_g = tot_inv = tot_eq = tot_b = 0
+    got_pets: List[str] = []
+    for ak in to_claim:
+        ok, _ = await claim_achievement(uid, ak)
+        if not ok:
+            continue
+        claimed_cnt += 1
+        rew = ACH_MAP[ak].get("rew") or {}
+        tot_c += int(rew.get("coins", 0))
+        tot_fc += int(rew.get("fcoins", 0))
+        tot_g += int(rew.get("gems", 0))
+        tot_inv += int(rew.get("inv_slots", 0))
+        tot_eq += int(rew.get("equip_slots", 0))
+        if rew.get("boost"):
+            tot_b += int(rew["boost"][1])
+        if rew.get("pet") and rew["pet"] in PETS:
+            got_pets.append(PETS[rew["pet"]]["name"])
+
+    parts: List[str] = []
+    if tot_c:
+        parts.append(f"+{fmt_num(tot_c)}💰")
+    if tot_fc:
+        parts.append(f"+{fmt_num(tot_fc)}🌟")
+    if tot_g:
+        parts.append(f"+{fmt_num(tot_g)}💎")
+    if tot_inv:
+        parts.append(f"+{tot_inv}🎒")
+    if tot_eq:
+        parts.append(f"+{tot_eq}🐾")
+    if tot_b:
+        parts.append(f"+{tot_b}🧪")
+    if got_pets:
+        parts.append(", ".join(got_pets))
+    return claimed_cnt, f"Собрано достижений ({claimed_cnt}): " + (" ".join(parts) if parts else "готово")
+
