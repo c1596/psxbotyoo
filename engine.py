@@ -1,4 +1,4 @@
-"""Игровой движок PSX Bot v2.3 — строгий канон PSX 2021."""
+"""Игровой движок PSX Bot v1.1 — ребаланс экономики, Fusing 2.0, анти-макрос, Auto Hatch и 53 достижения."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import json
 import random
 import time
+from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 import aiosqlite
@@ -14,46 +15,73 @@ import config
 from data_world import (
     ACHIEVEMENTS,
     ACH_MAP,
-    FANTASY_ORDER,
-    SPAWN_ORDER,
-    fmt_ach_reward,
     BIOME_MAP,
     BOOSTS_META,
     DAILY_QUESTS,
+    EGGS,
     EGG_MAP,
     ENCHANTS,
-    FUSING_COST_GEMS,
+    EXCLUSIVE_SHOP,
+    FANTASY_ORDER,
+    FUSING_COST_FANTASY,
+    FUSING_COST_SPAWN,
     GOLDEN_MACHINE_COSTS,
     MACHINE_ODDS,
     PETS,
     RAINBOW_MACHINE_COSTS,
     RARITIES,
+    SPAWN_ORDER,
     TIERS,
+    fmt_ach_reward,
     fmt_num,
     parse_pet_enchants,
 )
 from database import db
 
+# RAM-состояния онлайна, КД, Auto Hatch и мягкого анти-макроса
 LAST_ACTIVE_TS: Dict[int, float] = {}
 FARM_CLICK_TS: Dict[int, float] = {}
 FARM_VOLLEY_TS: Dict[int, float] = {}
 SAFE_CLICK_TS: Dict[int, float] = {}
+FUSE_CLICK_TS: Dict[int, float] = {}
 GOLDEN_SURPRISE_READY: Dict[int, str] = {}
 EGG_HATCH_TS: Dict[int, float] = {}
 AUTO_HATCH_TASKS: Dict[int, Dict[str, Any]] = {}
+
+# Анти-макрос (без банов: мягкая пауза с выбором 1 из 3 иконок)
+MACRO_STREAK: Dict[int, Dict[str, Any]] = {}
+MACRO_PENDING: Dict[int, Dict[str, Any]] = {}
+
+_MACRO_ICONS: Tuple[Tuple[str, str], ...] = (
+    ("cat",   "🐱 Кот"),
+    ("dog",   "🐶 Пёс"),
+    ("bunny", "🐰 Кролик"),
+    ("fox",   "🦊 Лиса"),
+    ("bear",  "🐻 Медведь"),
+    ("drag",  "🐉 Дракон"),
+)
+
+# Быстрый кэш: pet_id -> set(biome_ids), из каких яиц может падать питомец
+_PET_EGG_BIOMES: Dict[str, List[Tuple[str, str]]] = {}
+for _egg in EGGS:
+    for _pid, _ in _egg["drops"]:
+        _PET_EGG_BIOMES.setdefault(_pid, []).append((_egg["world"], _egg["biome"]))
 
 
 def reset_runtime_caches() -> None:
     FARM_CLICK_TS.clear()
     FARM_VOLLEY_TS.clear()
     SAFE_CLICK_TS.clear()
+    FUSE_CLICK_TS.clear()
     GOLDEN_SURPRISE_READY.clear()
     EGG_HATCH_TS.clear()
-    for _st in list(AUTO_HATCH_TASKS.values()):
-        _st['manual_stop'] = True
-        _t = _st.get('task')
-        if _t is not None and not _t.done():
-            _t.cancel()
+    MACRO_STREAK.clear()
+    MACRO_PENDING.clear()
+    for st in list(AUTO_HATCH_TASKS.values()):
+        st["manual_stop"] = True
+        t = st.get("task")
+        if t is not None and not t.done():
+            t.cancel()
     AUTO_HATCH_TASKS.clear()
 
 
@@ -100,6 +128,89 @@ def has_gp(u: Optional[Dict[str, Any]], gp_key: str) -> bool:
     return gp_key in parse_json_list(u.get("gamepasses_json"))
 
 
+def check_exclusive_gem_req(u: Optional[Dict[str, Any]], ex_id: str) -> Tuple[bool, str]:
+    """Проверяет привязку волны Exclusive Shop к прогрессу игрока при покупке за 💎 Diamonds."""
+    meta = EXCLUSIVE_SHOP.get(ex_id)
+    if not meta:
+        return False, "Питомец не найден."
+    req = str(meta.get("req_flag") or "")
+    lbl = str(meta.get("req_lbl") or req)
+    if not req or not u:
+        return True, ""
+    if req.startswith("biome:"):
+        bid = req.split(":", 1)[1]
+        unlocked = set(parse_json_list(u.get("unlocked_biomes_json")))
+        if bid not in unlocked:
+            return False, f"Для покупки за 💎 сначала откройте локацию {lbl}."
+        return True, ""
+    if req == "fantasy":
+        if int(u.get("fantasy_unlocked") or 0) != 1:
+            return False, f"Для покупки за 💎 сначала откройте {lbl}."
+        return True, ""
+    if req == "heaven_gate":
+        if int(u.get("heaven_gate") or 0) != 1:
+            return False, f"Для покупки за 💎 сначала откройте {lbl}."
+        return True, ""
+    return True, ""
+
+
+# -------------------- МЯГКИЙ АНТИ-МАКРОС (БЕЗ БАНОВ) --------------------
+
+def get_macro_challenge(uid: int) -> Optional[Dict[str, Any]]:
+    ch = MACRO_PENDING.get(uid)
+    if not ch:
+        return None
+    # Если игрок не трогал игру 10 минут — снимаем устаревшую проверку
+    if (time.monotonic() - float(ch.get("ts", 0.0))) > 600.0:
+        MACRO_PENDING.pop(uid, None)
+        return None
+    return ch
+
+
+def _spawn_macro_challenge(uid: int) -> Dict[str, Any]:
+    choices = random.sample(_MACRO_ICONS, 3)
+    ans_key, ans_lbl = random.choice(choices)
+    ch = {
+        "answer": ans_key,
+        "answer_lbl": ans_lbl,
+        "choices": choices,
+        "ts": time.monotonic(),
+    }
+    MACRO_PENDING[uid] = ch
+    return ch
+
+
+def solve_macro_challenge(uid: int, chosen_key: str) -> Tuple[bool, str]:
+    ch = MACRO_PENDING.get(uid)
+    if not ch:
+        return True, "Проверка уже пройдена."
+    if chosen_key == ch["answer"]:
+        MACRO_PENDING.pop(uid, None)
+        MACRO_STREAK[uid] = {"cnt": 0, "last": time.monotonic()}
+        return True, "Проверка пройдена, можно фармить дальше."
+    # Перегенерируем кнопки, чтобы автокликер не подобрал тыком в одну координату
+    _spawn_macro_challenge(uid)
+    return False, "Неверная кнопка! Выберите правильную иконку."
+
+
+def _record_farm_click_and_check_macro(uid: int, now_m: float) -> bool:
+    """Возвращает True, если пора показать мягкую анти-макрос проверку."""
+    st = MACRO_STREAK.get(uid)
+    if not st or (now_m - float(st.get("last", 0.0))) > 14.0:
+        MACRO_STREAK[uid] = {"cnt": 1, "last": now_m}
+        return False
+    cnt = int(st.get("cnt", 0)) + 1
+    st["cnt"] = cnt
+    st["last"] = now_m
+    if cnt >= int(getattr(config, "MACRO_CHECK_CLICKS", 45)):
+        _spawn_macro_challenge(uid)
+        MACRO_STREAK[uid] = {"cnt": 0, "last": now_m}
+        return True
+    return False
+
+
+# -------------------- СЕРВЕРНЫЕ БУСТЫ, ЧАРЫ И БОНУСЫ ИГРОКА --------------------
+
 def get_server_boosts() -> Dict[str, Any]:
     now = int(time.time())
     lu = db.cfg_int("srv_luck_until")
@@ -116,11 +227,6 @@ def get_server_boosts() -> Dict[str, Any]:
 
 
 def _roll_enchants_for_pet(rar: str) -> str:
-    """
-    Канон PSX 2021:
-      • Mythical: всегда 3 чары, минимум 1 гарантированный Unique (переролл запрещён).
-      • Ниже Mythical: 1-2 чары (55% — 1 чара, 45% — 2 чары).
-    """
     roll_keys = [k for k, m in ENCHANTS.items() if m.get("rollable")]
     roll_w = [ENCHANTS[k]["w"] for k in roll_keys]
     uniq_keys = [k for k in roll_keys if ENCHANTS[k].get("unique")]
@@ -145,7 +251,7 @@ def _roll_enchants_for_pet(rar: str) -> str:
 
 
 def get_equipped_enchant_totals(all_pets: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Суммирует мульти-чары надетых петов (включая стакающийся Super Teamwork!)."""
+    """Суммирует чары надетых петов с жёсткими капами v1.1 (Super Teamwork <= +120%, Diamonds <= +120%)."""
     coins_pct = 0.0
     fcoins_pct = 0.0
     gems_pct = 0.0
@@ -154,7 +260,7 @@ def get_equipped_enchant_totals(all_pets: List[Dict[str, Any]]) -> Dict[str, Any
     glitter_cnt = 0
 
     for p in all_pets:
-        if int(p.get("equipped") or 0) != 1:
+        if int(p.get("equipped") or 0) != 1 or p.get("plaza_lot_id"):
             continue
         for ek in parse_pet_enchants(p.get("enchant")):
             em = ENCHANTS.get(ek)
@@ -169,13 +275,29 @@ def get_equipped_enchant_totals(all_pets: List[Dict[str, Any]]) -> Dict[str, Any
                 glitter_cnt += 1
 
     return {
-        "coins_mult":  1.0 + min(3.5, coins_pct / 100.0),
-        "fcoins_mult": 1.0 + min(3.5, fcoins_pct / 100.0),
-        "gems_mult":   1.0 + min(3.0, gems_pct / 100.0),
-        "chest_mult":  1.0 + min(3.5, chest_pct / 100.0),
-        "team_mult":   1.0 + min(4.5, team_pct / 100.0),  # Super Teamwork стакается!
-        "glitter_cnt": min(5, glitter_cnt),
+        "coins_mult":  1.0 + min(2.20, coins_pct / 100.0),
+        "fcoins_mult": 1.0 + min(2.20, fcoins_pct / 100.0),
+        "gems_mult":   1.0 + min(1.20, gems_pct / 100.0),
+        "chest_mult":  1.0 + min(2.20, chest_pct / 100.0),
+        "team_mult":   1.0 + min(1.20, team_pct / 100.0),
+        "glitter_cnt": min(4, glitter_cnt),
     }
+
+
+def get_ach_passive_bonuses(u: Optional[Dict[str, Any]]) -> Tuple[int, int]:
+    """Возвращает (доп. слоты инвентаря, доп. слоты команды) от забранных достижений."""
+    if not u:
+        return 0, 0
+    done = set(parse_json_list(u.get("achievements_json")))
+    inv_b, eq_b = 0, 0
+    for ak in done:
+        ach = ACH_MAP.get(ak)
+        if not ach:
+            continue
+        rew = ach.get("rew") or {}
+        inv_b += int(rew.get("inv_slots", 0))
+        eq_b += int(rew.get("equip_slots", 0))
+    return inv_b, eq_b
 
 
 def get_player_bonuses(
@@ -201,12 +323,12 @@ def get_player_bonuses(
         inv_cap += 100
     if "super_storage" in gps:
         inv_cap += 500
-    _ach_inv, _ach_eq = get_ach_passive_bonuses(u)
-    inv_cap += _ach_inv
-    eq_slots += _ach_eq
+    ach_inv, ach_eq = get_ach_passive_bonuses(u)
+    inv_cap += ach_inv
+    eq_slots += ach_eq
 
     dmg_mult = (1.0 + up.get("pet_dmg", 0) * 0.12) * (1.10 if "hoverboard" in gps else 1.0) * ench["team_mult"]
-    gems_mult = (1.0 + up.get("more_gems", 0) * 0.18) * (1.20 if "vip" in gps else 1.0) * ench["gems_mult"] * srv["gems"]
+    gems_mult = (1.0 + up.get("more_gems", 0) * 0.15) * (1.20 if "vip" in gps else 1.0) * ench["gems_mult"] * srv["gems"]
     coins_mult = 1.0 * ench["coins_mult"] * srv["coins"]
     fcoins_mult = 1.0 * ench["fcoins_mult"] * srv["coins"]
     crit_chance = 0.07 + up.get("crit_chance", 0) * 0.04
@@ -222,9 +344,8 @@ def get_player_bonuses(
     if srv["luck"] > 1.0:
         luck_mult += (srv["luck"] - 1.0)
 
-    # Triple Eggs = x3 за раз (и вручную, и в Auto Hatch); без него только x1
     max_hatch = 3 if "triple_eggs" in gps else 1
-    hatch_cd = float(getattr(config, "EGG_HATCH_CD_SKIP", 1.2) if "egg_skip" in gps else getattr(config, "EGG_HATCH_CD_NORMAL", 3.0))
+    hatch_cd = float(config.EGG_HATCH_CD_SKIP if "egg_skip" in gps else config.EGG_HATCH_CD_NORMAL)
 
     active_b: List[str] = []
     if boosts_map.get("triple_coins", {}).get("active_until", 0) > now:
@@ -267,7 +388,6 @@ def get_player_bonuses(
 
 
 def calc_egg_effective_chances(drops: List[Tuple[str, float]], luck_mult: float) -> List[Tuple[str, float]]:
-    """Пересчитывает реальные шансы с учётом аддитивной удачи (сумма = 100%)."""
     bonus = max(0.0, float(luck_mult) - 1.0)
     raw: List[Tuple[str, float]] = []
     for pid, base_w in drops:
@@ -292,18 +412,15 @@ def calc_egg_effective_chances(drops: List[Tuple[str, float]], luck_mult: float)
 
 
 def calc_top4_stat_avg(all_pets: List[Dict[str, Any]]) -> int:
-    """
-    Канон PSX 2021 (Best Friend):
-    Средняя БАЗОВАЯ сила 4 сильнейших стат-петов (не-Huge) в инвентаре
-    (без наследования их собственных энчантов, экипировать их не требуется).
-    """
+    """Средняя базовая сила 4 сильнейших стат-петов (не-Huge и не выставленных на Плазе)."""
     powers: List[int] = []
     for p in all_pets:
+        if p.get("plaza_lot_id"):
+            continue
         meta = PETS.get(p["pet_id"])
         if not meta or meta["rar"] == "huge":
             continue
         t_m = TIERS.get(p["tier"], TIERS["normal"])["mult"]
-        # Магазинные эксы 2021 всегда имеют фиксированный урон без тир-множителей
         pw = int(meta["power"]) if meta["rar"] == "exclusive" else int(round(meta["power"] * t_m))
         powers.append(max(1, pw))
     if not powers:
@@ -314,12 +431,6 @@ def calc_top4_stat_avg(all_pets: List[Dict[str, Any]]) -> int:
 
 
 def calc_pet_power(p: Dict[str, Any], top4_avg: int) -> int:
-    """
-    Канон PSX 2021:
-      • Стат-петы: power * tier_mult (1x/3x/7x) * личные dmg-чары.
-      • Exclusive (2021): фиксированный power (БЕЗ Companion и БЕЗ тир-множителей) * личные dmg-чары.
-      • Huge (2021): 100% от top4_avg (БЕЗ бонусов Golden/Rainbow!) * личные dmg-чары (у Huge Cat — Strength V = x2).
-    """
     meta = PETS.get(p["pet_id"])
     if not meta:
         return 1
@@ -342,7 +453,7 @@ def calc_pet_power(p: Dict[str, Any], top4_avg: int) -> int:
 
 def calc_team_power(all_pets: List[Dict[str, Any]], dmg_mult: float = 1.0) -> Tuple[int, int]:
     top4_avg = calc_top4_stat_avg(all_pets)
-    eq = [p for p in all_pets if int(p.get("equipped") or 0) == 1]
+    eq = [p for p in all_pets if int(p.get("equipped") or 0) == 1 and not p.get("plaza_lot_id")]
     raw = sum(calc_pet_power(p, top4_avg) for p in eq)
     return max(1, int(round(raw * dmg_mult))), top4_avg
 
@@ -365,9 +476,10 @@ def fmt_pet_name(p: Dict[str, Any]) -> str:
     r_ico = RARITIES.get(meta["rar"], RARITIES["basic"])["ico"]
     sn = f" #{int(p['serial_num']):04d}" if int(p.get("serial_num") or 0) > 0 else ""
     lck = " 🔒" if int(p.get("is_locked") or 0) else ""
+    plz = " 🏷" if p.get("plaza_lot_id") else ""
     eks = parse_pet_enchants(p.get("enchant"))
     e_tag = f" [{''.join(ENCHANTS[k]['ico'] for k in eks)}]" if eks else ""
-    return f"{r_ico}{t_ico} {meta['name']}{sn}{e_tag}{lck}"
+    return f"{r_ico}{t_ico} {meta['name']}{sn}{e_tag}{lck}{plz}"
 
 
 async def equip_best_team(uid: int) -> Tuple[int, int]:
@@ -376,16 +488,21 @@ async def equip_best_team(uid: int) -> Tuple[int, int]:
     col_cnt = len(await db.get_collection_entries(uid))
     bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
     top4_avg = calc_top4_stat_avg(all_pets)
-    ranked = sorted(all_pets, key=lambda p: calc_pet_power(p, top4_avg), reverse=True)
+    avail = [p for p in all_pets if not p.get("plaza_lot_id")]
+    ranked = sorted(avail, key=lambda p: calc_pet_power(p, top4_avg), reverse=True)
     chosen = [int(p["id"]) for p in ranked[: bon["equip_slots"]]]
     await db.set_equipped_ids(uid, chosen)
     pwr = await sync_team_power_cache(uid)
     return len(chosen), pwr
 
 
-# -------------------- ФАРМ (С КД 10 СЕК НА СЕЙФЫ) --------------------
+# -------------------- ФАРМ v1.1 (ФИКС ЗАЛПА x5 + АНТИ-МАКРОС + КД 10с НА СЕЙФЫ) --------------------
 
 async def hit_biome_target(uid: int, biome_id: str, target_idx: int, hits: int = 1) -> Tuple[bool, str, Dict[str, Any]]:
+    # Проверка мягкого анти-макроса
+    if get_macro_challenge(uid):
+        return False, "Пройдите проверку фарма на экране.", {"macro": True}
+
     now_m = time.monotonic()
     hits = 5 if hits >= 5 else 1
 
@@ -398,7 +515,7 @@ async def hit_biome_target(uid: int, biome_id: str, target_idx: int, hits: int =
         cd = 3.2
         if (now_m - FARM_VOLLEY_TS.get(uid, 0.0)) < cd:
             left = cd - (now_m - FARM_VOLLEY_TS.get(uid, 0.0))
-            return False, f"Залп ×5 перезаряжается: {left:.1f}с", {}
+            return False, f"Залп x5 перезаряжается: {left:.1f}с", {}
     else:
         if (now_m - FARM_CLICK_TS.get(uid, 0.0)) < config.FARM_CLICK_CD_SEC:
             return False, "Слишком быстро, подождите секунду.", {}
@@ -415,6 +532,10 @@ async def hit_biome_target(uid: int, biome_id: str, target_idx: int, hits: int =
     if not (0 <= target_idx < len(targets)):
         return False, "Цель не найдена.", {}
     tgt = targets[target_idx]
+
+    if _record_farm_click_and_check_macro(uid, now_m):
+        await db.log_player(uid, "macro", f"Триггер анти-макроса в {biome_id} (подряд {config.MACRO_CHECK_CLICKS} кликов)")
+        return False, "Проверка активности: выберите нужную иконку на экране.", {"macro": True}
 
     if target_idx == 2:
         SAFE_CLICK_TS[uid] = now_m
@@ -445,35 +566,38 @@ async def hit_biome_target(uid: int, biome_id: str, target_idx: int, hits: int =
     crits = 0
     extra: List[str] = []
 
+    # ФИКС v1.1: Залп x5 наносит до 5 ударов СТРОГО по текущей одной цели (макс. 1 слом за клик!)
     for _ in range(hits):
         is_crit = random.random() < bon["crit_chance"]
         if is_crit:
             crits += 1
         dmg = max(1, int(round(team_pwr * (1.9 if is_crit else 1.0) * random.uniform(0.93, 1.08))))
-        tot_dmg += dmg
+        dealt = min(cur_hp, dmg)
+        tot_dmg += dealt
 
-        if bon["glitter_cnt"] > 0 and random.random() < (0.10 * bon["glitter_cnt"]):
-            gl_g = max(1, int(round(tgt["gems"] * 0.30 * bon["gems_mult"])))
+        if bon["glitter_cnt"] > 0 and random.random() < (0.06 * bon["glitter_cnt"]):
+            gl_g = max(1, int(round(tgt["gems"] * 0.15 * bon["gems_mult"])))
             tot_gems += gl_g
 
         if dmg >= cur_hp:
-            breaks += 1
+            breaks = 1
             tot_cur += max(3, int(round(tgt["rew"] * cur_mult * random.uniform(0.93, 1.07))))
             tot_gems += max(1, int(round(tgt["gems"] * bon["gems_mult"] * random.uniform(0.90, 1.10))))
             cur_hp = max_hp
 
-            if target_idx == 2 and random.random() < 0.09:
+            if target_idx == 2 and random.random() < 0.08:
                 bk = random.choice(list(BOOSTS_META.keys()))
                 await db.add_boost(uid, bk, 1)
                 extra.append(f"Выпал буст: {BOOSTS_META[bk]['name']}")
 
-            if uid not in GOLDEN_SURPRISE_READY and random.random() < 0.06:
+            if uid not in GOLDEN_SURPRISE_READY and random.random() < 0.05:
                 GOLDEN_SURPRISE_READY[uid] = biome_id
                 extra.append("Появился Золотой сундук (x3 лут)")
+            break
         else:
             cur_hp -= dmg
-            frac = min(0.45, dmg / max(1, max_hp))
-            tot_cur += max(1, int(round(tgt["rew"] * frac * 0.16 * cur_mult)))
+            frac = min(0.35, dmg / max(1, max_hp))
+            tot_cur += max(1, int(round(tgt["rew"] * frac * 0.12 * cur_mult)))
 
     hp_map[hp_key] = cur_hp
     await db.update_user(uid, target_hp_json=json.dumps(hp_map), team_power_cached=team_pwr)
@@ -486,12 +610,12 @@ async def hit_biome_target(uid: int, biome_id: str, target_idx: int, hits: int =
     if breaks > 0:
         await db.inc_stat_and_quest(uid, "breaks", breaks)
         if 0 <= target_idx <= 2:
-            _t_sk = ("coins_broken", "crates_broken", "safes_broken")[target_idx]
-            await db.inc_stat_and_quest(uid, _t_sk, breaks)
+            t_sk = ("coins_broken", "crates_broken", "safes_broken")[target_idx]
+            await db.inc_stat_and_quest(uid, t_sk, breaks)
 
     crit_s = f" (крит x{crits})" if crits else ""
     if breaks > 0:
-        msg = f"{tgt['name']} сломан ({breaks}x){crit_s}"
+        msg = f"{tgt['name']} сломан{crit_s}"
     else:
         pct = round((cur_hp / max_hp) * 100, 1)
         msg = f"Удар -{fmt_num(tot_dmg)}{crit_s}, осталось {fmt_num(cur_hp)} HP ({pct}%)"
@@ -519,8 +643,8 @@ async def claim_golden_surprise_chest(uid: int, biome_id: str) -> Tuple[bool, st
     cur_mult = bon["fcoins_mult"] if biome["cur"] == "fantasy_coins" else bon["coins_mult"]
     cur_ico = "🌟" if biome["cur"] == "fantasy_coins" else "💰"
 
-    rew = max(35, int(round(safe_t["rew"] * 3.0 * cur_mult)))
-    gems = max(12, int(round(safe_t["gems"] * 2.8 * bon["gems_mult"])))
+    rew = max(35, int(round(safe_t["rew"] * 2.5 * cur_mult)))
+    gems = max(8, int(round(safe_t["gems"] * 2.0 * bon["gems_mult"])))
     bk = random.choice(list(BOOSTS_META.keys()))
     await db.add_boost(uid, bk, 1)
     if biome["cur"] == "fantasy_coins":
@@ -535,6 +659,8 @@ async def claim_golden_surprise_chest(uid: int, biome_id: str) -> Tuple[bool, st
 
 
 async def hit_biome_boss_chest(uid: int, biome_id: str) -> Tuple[bool, str, Dict[str, Any]]:
+    if get_macro_challenge(uid):
+        return False, "Пройдите проверку фарма на экране.", {"macro": True}
     u = await db.get_user(uid)
     biome = BIOME_MAP.get(biome_id)
     if not u or not biome or not biome.get("boss_chest"):
@@ -567,8 +693,8 @@ async def hit_biome_boss_chest(uid: int, biome_id: str) -> Tuple[bool, str, Dict
     cur_mult = bon["fcoins_mult"] if biome["cur"] == "fantasy_coins" else bon["coins_mult"]
     cur_ico = "🌟" if biome["cur"] == "fantasy_coins" else "💰"
     frac = min(1.0, dmg / max(1, max_hp))
-    rew_hit = max(60, int(round(bc["rew"] * frac * 0.22 * cur_mult)))
-    gems_hit = max(20, int(round(bc["gems"] * frac * 0.22 * bon["gems_mult"])))
+    rew_hit = max(40, int(round(bc["rew"] * frac * 0.16 * cur_mult)))
+    gems_hit = max(5, int(round(bc["gems"] * frac * 0.16 * bon["gems_mult"])))
 
     broken = False
     extra: List[str] = []
@@ -581,6 +707,7 @@ async def hit_biome_boss_chest(uid: int, biome_id: str) -> Tuple[bool, str, Dict
         await db.add_boost(uid, bk, 1)
         await db.inc_stat_and_quest(uid, "bosses", 1)
         extra.append(f"{bc['name']} сломан, выпал буст {BOOSTS_META[bk]['name']}")
+        await db.log_player(uid, "boss", f"Сломал {bc['name']} (+{fmt_num(rew_hit)}{cur_ico}, +{fmt_num(gems_hit)}💎)")
 
     hp_map[bkey] = new_hp
     upd: Dict[str, Any] = {"target_hp_json": json.dumps(hp_map), "team_power_cached": team_pwr}
@@ -637,14 +764,14 @@ async def hit_server_boss(uid: int) -> Tuple[bool, str, Dict[str, Any]]:
         await conn.commit()
 
     await db.inc_stat_and_quest(uid, "sboss", 1)
-    hit_gems = max(50, int(round(160 * bon["gems_mult"])))
+    hit_gems = max(20, int(round(65 * bon["gems_mult"])))
     await db.add_currency(uid, diamonds=hit_gems)
 
     killed = new_hp <= 0
     rewards_info = ""
     if killed:
         top = await db.get_server_boss_top(bid, 50)
-        base_g = int(boss["reward_gems"] or 12_000)
+        base_g = int(boss["reward_gems"] or 8_000)
         hid = str(boss.get("huge_id") or "huge_cat")
         if hid not in PETS:
             hid = "huge_cat"
@@ -654,10 +781,11 @@ async def hit_server_boss(uid: int) -> Tuple[bool, str, Dict[str, Any]]:
             mult = 1.8 if rank == 1 else (1.4 if rank == 2 else (1.15 if rank == 3 else 0.5))
             await db.add_currency(puid, diamonds=int(base_g * mult))
             await db.add_boost(puid, random.choice(list(BOOSTS_META.keys())), 1)
-            ch = 0.025 if rank == 1 else (0.012 if rank <= 3 else 0.004)
+            ch = 0.02 if rank == 1 else (0.01 if rank <= 3 else 0.003)
             if random.random() < ch:
                 _, sn = await db.add_pet(puid, hid, "normal")
                 huge_winners.append(f"{row.get('full_name') or puid} (#{sn:04d})")
+                await db.log_player(puid, "huge", f"Выбил {PETS[hid]['name']} #{sn:04d} с Серверного Босса")
         rewards_info = f"Босс повержен. Награды получили {len(top)} игроков." + (f" Huge: {', '.join(huge_winners)}" if huge_winners else "")
 
     return True, (rewards_info if killed else f"Удар -{fmt_num(dmg)}{' (крит)' if is_crit else ''}, +{fmt_num(hit_gems)}💎"), {
@@ -686,11 +814,11 @@ async def claim_afk_farm(uid: int) -> Tuple[bool, str, Dict[str, Any]]:
 
     cur_mult = bon["fcoins_mult"] if biome["cur"] == "fantasy_coins" else bon["coins_mult"]
     cur_ico = "🌟" if biome["cur"] == "fantasy_coins" else "💰"
-    eff = max(0.30, min(1.65, team_pwr / max(1, mid_tgt["hp"])))
-    ticks = mins * 2.1 * bon["afk_mult"]
+    eff = max(0.25, min(1.40, team_pwr / max(1, mid_tgt["hp"])))
+    ticks = mins * 1.6 * bon["afk_mult"]
 
-    rew = max(15, int(round(mid_tgt["rew"] * eff * ticks * cur_mult)))
-    gems = max(3, int(round(mid_tgt["gems"] * eff * ticks * bon["gems_mult"])))
+    rew = max(12, int(round(mid_tgt["rew"] * eff * ticks * cur_mult)))
+    gems = max(2, int(round(mid_tgt["gems"] * eff * ticks * bon["gems_mult"])))
 
     await db.update_user(uid, afk_biome="", afk_started_at=0)
     if biome["cur"] == "fantasy_coins":
@@ -703,7 +831,7 @@ async def claim_afk_farm(uid: int) -> Tuple[bool, str, Dict[str, Any]]:
     }
 
 
-# -------------------- ЯЙЦА, МАШИНЫ И ENCHANTING CIRCLE (КАНОН 2021) --------------------
+# -------------------- ЯЙЦА И ФОНОВЫЙ AUTO HATCH ПО КД --------------------
 
 async def hatch_egg(
     uid: int,
@@ -788,11 +916,14 @@ async def hatch_egg(
             results.append({"pet_id": picked_pid, "tier": tier, "serial": sn, "deleted": False})
             if rar == "huge":
                 huge_hits.append(f"{TIERS[tier]['ico']} {PETS[picked_pid]['name']} #{sn:04d}".strip())
+                await db.log_player(uid, "huge", f"Вылупил {PETS[picked_pid]['name']} #{sn:04d} из {egg['name']}")
+            elif rar == "mythical":
+                await db.log_player(uid, "myth", f"Вылупил {tier} {PETS[picked_pid]['name']} из {egg['name']}")
 
-    _rar_hits = {PETS[item["pet_id"]]["rar"] for item in results if item.get("pet_id") in PETS}
-    for _rk, _sk in (("rare", "hatch_rare"), ("epic", "hatch_epic"), ("legendary", "hatch_leg"), ("mythical", "hatch_myth")):
-        if _rk in _rar_hits:
-            await db.inc_stat_and_quest(uid, _sk, 1)
+    rar_hits = {PETS[item["pet_id"]]["rar"] for item in results if item.get("pet_id") in PETS}
+    for rk, sk in (("rare", "hatch_rare"), ("epic", "hatch_epic"), ("legendary", "hatch_leg"), ("mythical", "hatch_myth")):
+        if rk in rar_hits:
+            await db.inc_stat_and_quest(uid, sk, 1)
     await db.inc_stat_and_quest(uid, "hatches", qty)
     return True, f"Открыто {egg['name']}{' (Golden)' if golden else ''} x{qty}", {
         "results": results, "huges": huge_hits, "deleted": del_cnt,
@@ -800,7 +931,6 @@ async def hatch_egg(
 
 
 def get_auto_hatch_info(uid: int) -> Optional[Dict[str, Any]]:
-    """Возвращает состояние активного фонового автооткрытия игрока (или None)."""
     st = AUTO_HATCH_TASKS.get(uid)
     if not st:
         return None
@@ -812,7 +942,6 @@ def get_auto_hatch_info(uid: int) -> Optional[Dict[str, Any]]:
 
 
 def stop_auto_hatch(uid: int) -> Tuple[bool, str]:
-    """Останавливает фоновое автооткрытие игрока и возвращает короткую сводку."""
     st = AUTO_HATCH_TASKS.pop(uid, None)
     if not st:
         return False, "Автооткрытие не запущено."
@@ -830,7 +959,7 @@ async def _auto_hatch_loop(uid: int, st: Dict[str, Any], bot: Any, chat_id: int)
     golden = bool(st["golden"])
     qty = int(st["qty"])
     egg_name = EGG_MAP.get(egg_id, {}).get("name", egg_id)
-    max_sec = float(getattr(config, "AUTO_HATCH_MAX_MINUTES", 30)) * 60.0
+    max_sec = float(config.AUTO_HATCH_MAX_MINUTES) * 60.0
     started = float(st["started_at"])
     stop_reason = ""
     kept_counts: Dict[str, int] = {}
@@ -849,7 +978,7 @@ async def _auto_hatch_loop(uid: int, st: Dict[str, Any], bot: Any, chat_id: int)
                 stop_reason = "Техработы."
                 break
 
-            cd = float(getattr(config, "EGG_HATCH_CD_SKIP", 1.2) if has_gp(u, "egg_skip") else getattr(config, "EGG_HATCH_CD_NORMAL", 3.0))
+            cd = float(config.EGG_HATCH_CD_SKIP if has_gp(u, "egg_skip") else config.EGG_HATCH_CD_NORMAL)
             st["cd"] = cd
 
             ok, msg, res = await hatch_egg(uid, egg_id, golden=golden, qty=qty, bypass_cd=True)
@@ -911,7 +1040,6 @@ async def start_auto_hatch(
     bot: Any,
     chat_id: int,
 ) -> Tuple[bool, str]:
-    """Запускает фоновое автооткрытие выбранного яйца (x1 или x3 с Triple Eggs) по реальному КД."""
     u = await db.get_user(uid)
     if not u:
         return False, "Игрок не найден."
@@ -946,7 +1074,6 @@ async def start_auto_hatch(
     if int(u.get(cur_field) or 0) < tot_cost:
         return False, f"Нужно минимум {fmt_num(tot_cost)} {cur_ico}."
 
-    # Если уже шёл другой Auto Hatch — тихо останавливаем его
     old = AUTO_HATCH_TASKS.pop(uid, None)
     if old:
         old["manual_stop"] = True
@@ -972,12 +1099,12 @@ async def start_auto_hatch(
     return True, f"🤖 Auto Hatch запущен: {'Golden ' if golden else ''}{egg['name']} x{qty} (КД {cd:g}с)"
 
 
+# -------------------- GOLDEN / RAINBOW / FUSING 2.0 (БЕЗ ПРЕДПРОСМОТРА) / ENCHANT --------------------
 
 async def run_tier_machine(uid: int, pet_id: str, from_tier: str, count: int) -> Tuple[bool, str]:
-    """Golden Machine (250-1250💎 -> 3x) и Rainbow Machine (400-2250💎 -> 7x). Эксы и Huge запрещены."""
     meta = PETS.get(pet_id)
     if not meta or meta["rar"] in ("exclusive", "huge"):
-        return False, "Exclusive и Huge питомцев нельзя улучшать в машинах (правило 2021)."
+        return False, "Exclusive и Huge питомцев нельзя улучшать в машинах."
 
     count = max(1, min(6, int(count)))
     to_tier = "golden" if from_tier == "normal" else "rainbow"
@@ -989,7 +1116,11 @@ async def run_tier_machine(uid: int, pet_id: str, from_tier: str, count: int) ->
     all_pets = await db.get_pets(uid)
     cands = [
         p for p in all_pets
-        if p["pet_id"] == pet_id and p["tier"] == from_tier and int(p["is_locked"]) == 0 and int(p["equipped"]) == 0
+        if p["pet_id"] == pet_id
+        and p["tier"] == from_tier
+        and int(p["is_locked"]) == 0
+        and int(p["equipped"]) == 0
+        and not p.get("plaza_lot_id")
     ]
     if len(cands) < count:
         return False, f"Нужно {count} свободных копий (есть {len(cands)})."
@@ -1016,62 +1147,202 @@ async def run_tier_machine(uid: int, pet_id: str, from_tier: str, count: int) ->
                     await db.inc_stat_and_quest(uid, "gold_leg_13", 1)
             elif to_tier == "rainbow" and meta["rar"] == "legendary":
                 await db.inc_stat_and_quest(uid, "rb_leg_13", 1)
+        if meta["rar"] in ("legendary", "mythical"):
+            await db.log_player(uid, "machine", f"Скрафтил {to_tier} {meta['name']} ({chance}%)")
         return True, f"Успех ({chance}%): получен {TIERS[to_tier]['name']} {meta['name']}"
+
     await db.inc_stat_and_quest(uid, "machine_fails", 1)
     return False, f"Неудача ({chance}%), {count} копий сгорели."
 
 
-async def run_fusing_machine(uid: int, count: int = 3) -> Tuple[bool, str]:
-    """Fusing Machine (Beach): 3 / 6 / 12 не-Exclusive петов за фиксированные 2 500 💎 (канон 2021)."""
+def _get_unlocked_fusing_pool(u: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    """Возвращает каталог стат-петов (Basic..Legendary), доступных строго в открытых биомах игрока."""
+    unlocked = set(parse_json_list(u.get("unlocked_biomes_json")))
+    dom_on = int(u.get("dominus_gate") or 0) == 1
+    fant_on = int(u.get("fantasy_unlocked") or 0) == 1
+
+    allowed_pids = set()
+    for egg in EGGS:
+        if egg["world"] == "fantasy" and not fant_on:
+            continue
+        if egg["biome"] == "dominus":
+            if not dom_on:
+                continue
+        elif egg["biome"] not in unlocked:
+            continue
+        for pid, _ in egg["drops"]:
+            m = PETS.get(pid)
+            if m and m["rar"] not in ("mythical", "exclusive", "huge"):
+                allowed_pids.add(pid)
+
+    if not allowed_pids:
+        allowed_pids.update(("cat", "dog", "bunny"))
+    return [(pid, PETS[pid]) for pid in allowed_pids]
+
+
+def _is_fantasy_pet(pet_id: str) -> bool:
+    return any(w == "fantasy" for w, _ in _PET_EGG_BIOMES.get(pet_id, []))
+
+
+def get_fusing_cost_for_pets(pets_list: List[Dict[str, Any]]) -> int:
+    """Цена Фьюза: 15 000 💎 если участвуют Fantasy-петы, иначе 2 500 💎."""
+    if any(_is_fantasy_pet(str(p.get("pet_id") or "")) for p in pets_list):
+        return FUSING_COST_FANTASY
+    return FUSING_COST_SPAWN
+
+
+async def pick_quick_fuse_ids(uid: int, mode: str = "same6") -> List[int]:
+    """
+    Быстрый подбор корзины для Fusing 2.0 (без показа результата):
+      • 'same6'   — 6 одинаковых самых слабых свободных копий одного пета (и тира).
+      • 'trash12' — до 12 самых слабых свободных Basic/Rare петов (минимум 3).
+    """
+    all_pets = await db.get_pets(uid)
+    eligible = [
+        p for p in all_pets
+        if int(p["equipped"]) == 0
+        and int(p["is_locked"]) == 0
+        and not p.get("plaza_lot_id")
+        and PETS.get(p["pet_id"], {}).get("rar") not in ("mythical", "exclusive", "huge")
+    ]
+    if len(eligible) < 3:
+        return []
+
+    def _base_pw(p: Dict[str, Any]) -> float:
+        return float(PETS[p["pet_id"]]["power"]) * TIERS.get(p["tier"], TIERS["normal"])["mult"]
+
+    if mode == "same6":
+        grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for p in eligible:
+            grouped.setdefault((str(p["pet_id"]), str(p["tier"])), []).append(p)
+        cands = [lst for lst in grouped.values() if len(lst) >= 6]
+        if not cands:
+            return []
+        cands.sort(key=lambda lst: _base_pw(lst[0]))
+        return [int(p["id"]) for p in cands[0][:6]]
+
+    # trash12: Basic и Rare (если их < 3, берём самых слабых из всех eligible)
+    trash = [p for p in eligible if PETS[p["pet_id"]]["rar"] in ("basic", "rare")]
+    src = trash if len(trash) >= 3 else eligible
+    src.sort(key=_base_pw)
+    return [int(p["id"]) for p in src[:12]]
+
+
+async def run_fusing_machine_v2(uid: int, pet_inst_ids: List[int]) -> Tuple[bool, str]:
+    """
+    🧬 Fusing Machine 2.0 (строго БЕЗ предпросмотра и БЕЗ багоюза):
+      • Корзина 3..12 свободных петов (не в команде, без замка, не на Плазе, не Mythical/Exclusive/Huge).
+      • Пул результата ограничен ТОЛЬКО открытыми биомами игрока (и Dominus Gate).
+      • Игнорирует чары и применяет закон сжатия силы k(N) = 0.55..0.36 (нет бесконечной лесенки).
+      • Скрытые шансы на Golden/Rainbow при >= 6 петах + 5% шанс скрытого Overcharge.
+    """
+    now_m = time.monotonic()
+    cd_left = config.FUSE_CD_SEC - (now_m - FUSE_CLICK_TS.get(uid, 0.0))
+    if cd_left > 0.05:
+        return False, f"Перезарядка Fusing Machine: {cd_left:.1f}с"
+
     u = await db.get_user(uid)
-    if not has_gp(u, "teleport") and "beach" not in set(parse_json_list((u or {}).get("unlocked_biomes_json"))):
+    if not u:
+        return False, "Игрок не найден."
+    if not has_gp(u, "teleport") and "beach" not in set(parse_json_list(u.get("unlocked_biomes_json"))):
         return False, "Fusing Machine в Beach. Откройте Beach или купите Teleport."
-    count = 12 if count >= 12 else (6 if count >= 6 else 3)
-    gem_cost = FUSING_COST_GEMS
+
+    clean_ids = list(dict.fromkeys(int(x) for x in pet_inst_ids if int(x) > 0))
+    n = len(clean_ids)
+    if n < 3 or n > 12:
+        return False, "В корзину Fusing нужно положить от 3 до 12 питомцев."
+
+    all_pets = await db.get_pets(uid)
+    by_id = {int(p["id"]): p for p in all_pets}
+    sacrificed: List[Dict[str, Any]] = []
+    for iid in clean_ids:
+        p = by_id.get(iid)
+        if not p:
+            return False, "Один из выбранных питомцев больше не найден."
+        if int(p["equipped"]) == 1 or int(p["is_locked"]) == 1 or p.get("plaza_lot_id"):
+            return False, "Один из питомцев надет, под замком или выставлен на Плазе."
+        meta = PETS.get(p["pet_id"])
+        if not meta or meta["rar"] in ("mythical", "exclusive", "huge"):
+            return False, "Mythical, Exclusive и Huge нельзя класть в Fusing Machine."
+        sacrificed.append(p)
+
+    gem_cost = get_fusing_cost_for_pets(sacrificed)
     if int(u["diamonds"]) < gem_cost:
         return False, f"Нужно {fmt_num(gem_cost)} 💎."
 
-    all_pets = await db.get_pets(uid)
-    pool = [
-        p for p in all_pets
-        if int(p["equipped"]) == 0 and int(p["is_locked"]) == 0 and PETS.get(p["pet_id"], {}).get("rar") not in ("huge", "exclusive")
-    ]
-    if len(pool) < count:
-        return False, f"Нужно минимум {count} свободных петов (есть {len(pool)})."
+    # Закон сжатия силы (учитываем ТОЛЬКО базовую силу * тир, без чар!)
+    p_in = sum(
+        float(PETS[p["pet_id"]]["power"]) * TIERS.get(p["tier"], TIERS["normal"])["mult"]
+        for p in sacrificed
+    )
+    k_n = 0.55 - ((n - 3) / 9.0) * 0.19  # 0.55 (при 3) -> 0.36 (при 12)
+    rand_f = random.uniform(0.90, 1.12)
+    overcharge = random.random() < 0.05
+    p_out = p_in * k_n * rand_f * (1.15 if overcharge else 1.0)
 
-    top4_avg = calc_top4_stat_avg(all_pets)
-    pool.sort(key=lambda p: calc_pet_power(p, top4_avg))
-    sacrificed = pool[:count]
-    avg_p = sum(calc_pet_power(p, top4_avg) for p in sacrificed) / count
-    target_power = avg_p * (2.2 if count == 3 else (3.6 if count == 6 else 6.0))
+    # Скрытое определение тира результата
+    hi_tier_cnt = sum(1 for p in sacrificed if p["tier"] in ("golden", "rainbow"))
+    if hi_tier_cnt == n:
+        if n >= 6:
+            rb_ch = 0.30 if n >= 10 else 0.22
+            res_tier = "rainbow" if random.random() < rb_ch else "golden"
+        else:
+            res_tier = "golden"
+    elif n >= 6 and hi_tier_cnt >= max(4, int(n * 0.6)):
+        res_tier = "rainbow" if random.random() < 0.16 else "golden"
+    elif n >= 6:
+        g_ch = 0.32 if n >= 10 else 0.25
+        res_tier = "golden" if random.random() < g_ch else "normal"
+    else:
+        res_tier = "normal"
 
-    fant_on = int(u.get("fantasy_unlocked") or 0) == 1
-    cap_power = PETS["agony"]["power"] if fant_on else PETS["domortuus"]["power"]
-    reg_cat = [
-        (pid, meta) for pid, meta in PETS.items()
-        if meta["rar"] not in ("huge", "exclusive", "mythical") and meta["power"] <= cap_power
-    ]
-    res_tier = "golden" if (count >= 6 and random.random() < 0.35) else "normal"
+    # Подбор результата строго из ОТКРЫТЫХ игроком биомов (с лёгкой вариативностью среди топ-3 ближайших)
+    pool = _get_unlocked_fusing_pool(u)
     t_m = TIERS[res_tier]["mult"]
-    best_pid = min(reg_cat, key=lambda kv: abs((kv[1]["power"] * t_m) - target_power))[0]
+    target_base = max(2.0, p_out / t_m)
+    pool_sorted = sorted(pool, key=lambda kv: abs(float(kv[1]["power"]) - target_base))
+    top_cands = pool_sorted[: min(3, len(pool_sorted))]
+    cand_weights = [0.65, 0.25, 0.10][: len(top_cands)]
+    best_pid, m = random.choices(top_cands, weights=cand_weights, k=1)[0]
 
+    init_ench = ""
+    if overcharge and int(u.get("fantasy_unlocked") or 0) == 1:
+        init_ench = _roll_enchants_for_pet(m["rar"])
+
+    FUSE_CLICK_TS[uid] = now_m
     await db.add_currency(uid, diamonds=-gem_cost)
-    await db.delete_pets(uid, [int(p["id"]) for p in sacrificed])
-    await db.add_pet(uid, best_pid, res_tier, is_shiny=0)
-    m = PETS[best_pid]
+    await db.delete_pets(uid, clean_ids)
+    await db.add_pet(uid, best_pid, res_tier, is_shiny=0, enchant=init_ench)
+
     await db.inc_stat_and_quest(uid, "fuses", 1)
     if m["rar"] == "legendary":
         await db.inc_stat_and_quest(uid, "fuse_leg", 1)
-    return True, f"Fusing ({count}) -> {TIERS[res_tier]['ico']} {m['name']} ({fmt_num(m['power'] * t_m)})"
+    await db.log_player(uid, "fuse", f"Слил {n}п ({fmt_num(gem_cost)}💎) -> {res_tier} {m['name']}{' [Overcharge]' if overcharge else ''}")
+
+    t_ico = TIERS[res_tier]["ico"]
+    oc_tag = " ⚡ Overcharge!" if overcharge else ""
+    res_pw = int(round(m["power"] * t_m))
+    return True, f"🧬 Fusing ({n} петов) -> {t_ico} {m['name']} ({fmt_num(res_pw)}){oc_tag}".strip()
+
+
+async def run_fusing_machine(uid: int, count: int = 3) -> Tuple[bool, str]:
+    """Совместимая обёртка для быстрого слияния N самых слабых свободных петов."""
+    count = max(3, min(12, int(count)))
+    all_pets = await db.get_pets(uid)
+    eligible = [
+        p for p in all_pets
+        if int(p["equipped"]) == 0
+        and int(p["is_locked"]) == 0
+        and not p.get("plaza_lot_id")
+        and PETS.get(p["pet_id"], {}).get("rar") not in ("mythical", "exclusive", "huge")
+    ]
+    if len(eligible) < count:
+        return False, f"Нужно минимум {count} свободных петов (есть {len(eligible)})."
+    eligible.sort(key=lambda p: float(PETS[p["pet_id"]]["power"]) * TIERS.get(p["tier"], TIERS["normal"])["mult"])
+    return await run_fusing_machine_v2(uid, [int(p["id"]) for p in eligible[:count]])
 
 
 async def roll_pet_enchant(uid: int, inst_id: int) -> Tuple[bool, str]:
-    """
-    Enchanting Circle (канон 2021):
-      • Только вручную за 10 000 💎 (Auto Enchant не было в 2021).
-      • Mythical, Exclusive и Huge НЕЛЬЗЯ перероллить!
-      • Питомцы ниже Mythical получают 1-2 чары.
-    """
     u = await db.get_user(uid)
     if not u:
         return False, "Игрок не найден."
@@ -1080,6 +1351,8 @@ async def roll_pet_enchant(uid: int, inst_id: int) -> Tuple[bool, str]:
     pet = await db.get_pet(uid, inst_id)
     if not pet:
         return False, "Питомец не найден."
+    if pet.get("plaza_lot_id"):
+        return False, "Сначала снимите питомца со стенда Плазы."
     meta = PETS.get(pet["pet_id"])
     if not meta or meta["rar"] in ("mythical", "exclusive", "huge"):
         return False, "Mythical, Exclusive и Huge нельзя переэнчантить (правило 2021)."
@@ -1099,6 +1372,8 @@ async def roll_pet_enchant(uid: int, inst_id: int) -> Tuple[bool, str]:
     names = [f"{ENCHANTS[k]['ico']} {ENCHANTS[k]['name']}" for k in parse_pet_enchants(new_ench)]
     return True, f"Выпали чары ({fmt_num(cost)}💎): {', '.join(names)}"
 
+
+# -------------------- КВЕСТЫ И 53 ДОСТИЖЕНИЯ --------------------
 
 async def claim_daily_quest(uid: int, q_key: str) -> Tuple[bool, str]:
     spec = next((q for q in DAILY_QUESTS if q[0] == q_key), None)
@@ -1121,24 +1396,7 @@ async def claim_daily_quest(uid: int, q_key: str) -> Tuple[bool, str]:
     return True, f"Квест «{title}» сдан: +{fmt_num(rew_g)}💎, буст: {', '.join(got_b)}"
 
 
-def get_ach_passive_bonuses(u: Optional[Dict[str, Any]]) -> Tuple[int, int]:
-    """Возвращает (доп. слоты инвентаря, доп. слоты команды) от всех забранных достижений."""
-    if not u:
-        return 0, 0
-    done = set(parse_json_list(u.get("achievements_json")))
-    inv_b, eq_b = 0, 0
-    for ak in done:
-        ach = ACH_MAP.get(ak)
-        if not ach:
-            continue
-        rew = ach.get("rew") or {}
-        inv_b += int(rew.get("inv_slots", 0))
-        eq_b += int(rew.get("equip_slots", 0))
-    return inv_b, eq_b
-
-
 def get_ach_progress_val(u: Dict[str, Any], stat_key: str, all_pets: Optional[List[Dict[str, Any]]] = None) -> int:
-    """Вычисляет текущий прогресс игрока по ключу достижения (вкл. динамические проверки)."""
     stats = parse_json_dict(u.get("stats_json"))
     if stat_key == "upgrades_bought":
         return sum(parse_json_dict(u.get("upgrades_json")).values())
@@ -1150,6 +1408,8 @@ def get_ach_progress_val(u: Dict[str, Any], stat_key: str, all_pets: Optional[Li
         return sum(1 for b in FANTASY_ORDER if b in unl)
     if stat_key == "dominus_gate":
         return 1 if int(u.get("dominus_gate") or 0) == 1 else 0
+    if stat_key == "heaven_gate":
+        return 1 if int(u.get("heaven_gate") or 0) == 1 else 0
     if stat_key == "fantasy":
         return 1 if int(u.get("fantasy_unlocked") or 0) == 1 else 0
     if stat_key == "huges":
@@ -1196,7 +1456,6 @@ async def claim_achievement(uid: int, ach_key: str) -> Tuple[bool, str]:
 
 
 async def claim_all_achievements(uid: int, cat: Optional[str] = None) -> Tuple[int, str]:
-    """Забирает все выполненные достижения (в выбранной категории или во всех сразу)."""
     u = await db.get_user(uid)
     if not u:
         return 0, "Игрок не найден."
@@ -1250,4 +1509,3 @@ async def claim_all_achievements(uid: int, cat: Optional[str] = None) -> Tuple[i
     if got_pets:
         parts.append(", ".join(got_pets))
     return claimed_cnt, f"Собрано достижений ({claimed_cnt}): " + (" ".join(parts) if parts else "готово")
-
