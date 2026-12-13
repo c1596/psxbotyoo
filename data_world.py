@@ -1,7 +1,8 @@
-"""Игровые данные PSX Bot v2.2 (Spawn World + Fantasy World I-II, канон 2021)."""
+"""Игровые данные PSX Bot v2.3 — строгий канон PSX 2021 (Update 0 - Update 2)."""
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 RARITIES: Dict[str, Dict[str, Any]] = {
@@ -11,21 +12,27 @@ RARITIES: Dict[str, Dict[str, Any]] = {
     "legendary": {"name": "Legendary", "ico": "🟡", "w": 4},
     "mythical":  {"name": "Mythical",  "ico": "🔴", "w": 5},
     "exclusive": {"name": "Exclusive", "ico": "🩷", "w": 6},
-    "huge":      {"name": "Huge",      "ico": "👑", "w": 7},
+    "huge":      {"name": "Exclusive", "ico": "👑", "w": 7},  # В 2021 редкость хьюгов тоже Exclusive
 }
 
+# Канон 2021: Normal 1x, Golden 3x, Rainbow 7x
 TIERS: Dict[str, Dict[str, Any]] = {
     "normal":  {"name": "Обычный", "ico": "",   "mult": 1.0},
-    "golden":  {"name": "Golden",  "ico": "🌟", "mult": 2.5},
-    "rainbow": {"name": "Rainbow", "ico": "🌈", "mult": 5.5},
+    "golden":  {"name": "Golden",  "ico": "🌟", "mult": 3.0},
+    "rainbow": {"name": "Rainbow", "ico": "🌈", "mult": 7.0},
 }
 
+# Канон 2021: шансы и точные цены Golden / Rainbow / Fuse машин
 MACHINE_ODDS: Dict[int, int] = {1: 13, 2: 29, 3: 47, 4: 63, 5: 88, 6: 100}
+GOLDEN_MACHINE_COSTS: Dict[int, int] = {1: 250, 2: 400, 3: 600, 4: 800, 5: 1000, 6: 1250}
+RAINBOW_MACHINE_COSTS: Dict[int, int] = {1: 400, 2: 700, 3: 1050, 4: 1400, 5: 1750, 6: 2250}
+FUSING_COST_GEMS = 2_500
 
 DOMINUS_GATE_COST_GEMS = 100_000
 FANTASY_CANNON_COST_COINS = 250_000_000
 ENCHANT_ROLL_COST_GEMS = 10_000
 
+# Каноничные геймпассы эпохи 2021 (без Octuple x8, который вышел позже)
 GAMEPASSES: Dict[str, Dict[str, Any]] = {
     "pet_storage": {
         "name": "Pet Storage", "ico": "🎒", "stars": 35, "gems": 25_000, "req": None,
@@ -33,23 +40,23 @@ GAMEPASSES: Dict[str, Dict[str, Any]] = {
     },
     "egg_skip": {
         "name": "Egg Opening Skip", "ico": "⚡", "stars": 50, "gems": 45_000, "req": None,
-        "desc": "Открывает x8 яиц вместе с Triple Eggs",
+        "desc": "Мгновенное открытие яиц без задержки",
     },
     "auto_hatch": {
         "name": "Auto Hatch", "ico": "🤖", "stars": 60, "gems": 65_000, "req": None,
-        "desc": "Открытие x10 и x25 яиц за раз",
+        "desc": "Серийное автооткрытие (x10 за клик)",
     },
     "teleport": {
         "name": "Teleport", "ico": "📡", "stars": 75, "gems": 50_000, "req": None,
-        "desc": "Доступ к машинам из любой зоны, скидка 50% на Fusing",
+        "desc": "Доступ к машинам и телепортам всех биомов",
     },
     "hoverboard": {
         "name": "Hoverboard", "ico": "🛹", "stars": 95, "gems": 75_000, "req": None,
-        "desc": "+35% доход AFK и +12% к силе команды",
+        "desc": "+35% доход AFK и +10% урон команды",
     },
     "equip_8": {
         "name": "8 Pets Equipped", "ico": "🐾", "stars": 130, "gems": 110_000, "req": None,
-        "desc": "+4 слота команды",
+        "desc": "+4 слота команды (8 петов вместо 4)",
     },
     "super_storage": {
         "name": "Super Pet Storage", "ico": "🎒", "stars": 150, "gems": 140_000, "req": None,
@@ -57,7 +64,7 @@ GAMEPASSES: Dict[str, Dict[str, Any]] = {
     },
     "vip": {
         "name": "VIP", "ico": "👑", "stars": 150, "gems": 150_000, "req": None,
-        "desc": "VIP сундук (раз в 4ч), тег [VIP] и +20% гемов",
+        "desc": "VIP сундук (раз в 4ч), тег [VIP] и +20% Diamonds",
     },
     "lucky": {
         "name": "Lucky", "ico": "🍀", "stars": 150, "gems": 160_000, "req": None,
@@ -65,7 +72,7 @@ GAMEPASSES: Dict[str, Dict[str, Any]] = {
     },
     "triple_eggs": {
         "name": "Triple Eggs", "ico": "🥚", "stars": 250, "gems": 220_000, "req": None,
-        "desc": "Открытие x3 яиц за раз (x8 с Egg Skip)",
+        "desc": "Открытие x3 яиц за раз (максимум 2021 года)",
     },
     "equip_15": {
         "name": "15 Pets Equipped", "ico": "🔥", "stars": 500, "gems": 650_000, "req": "equip_8",
@@ -73,182 +80,202 @@ GAMEPASSES: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Каноничный Exclusive Shop PSX 2021 (Release Update 0 + Fantasy Update 1)
-# Покупаются за ⭐ Telegram Stars ИЛИ 💎 Diamonds, выдаются с родным энчантом
+# Каноничный Exclusive Shop 2021 (Волны 1-3: Release U0, Fantasy U1, Fantasy II U2)
+# Фиксированный урон и предустановленные чары (без Companion, без машин и без переролла!)
 EXCLUSIVE_SHOP: Dict[str, Dict[str, Any]] = {
+    # Волна 1: Release (Update 0)
     "ex_doge": {
-        "name": "Doge", "ico": "🐕", "update": "Release", "stars": 100, "gems": 120_000,
-        "enchant": "teamwork", "desc": "Энчант Teamwork (+12% урон команде), Companion",
+        "name": "Doge", "ico": "🐕", "wave": "Release (U0)", "stars": 100, "gems": 80_000,
+        "enchants": "teamwork", "desc": "800 dmg | Teamwork",
     },
     "ex_chest_mimic": {
-        "name": "Chest Mimic", "ico": "📦", "update": "Release", "stars": 150, "gems": 200_000,
-        "enchant": "chest_3", "desc": "Энчант Chest Breaker III (+55% по босс-сундукам), Companion",
+        "name": "Chest Mimic", "ico": "📦", "wave": "Release (U0)", "stars": 150, "gems": 130_000,
+        "enchants": "chest_3", "desc": "4K dmg | Chest Breaker III",
     },
     "ex_dominus_astra": {
-        "name": "Dominus Astra", "ico": "🌌", "update": "Release", "stars": 500, "gems": 750_000,
-        "enchant": "coins_5", "desc": "Энчант Coins V (+50% Coins), сильный Companion",
+        "name": "Dominus Astra", "ico": "🌌", "wave": "Release (U0)", "stars": 450, "gems": 420_000,
+        "enchants": "coins_5", "desc": "17.5K dmg | Coins V",
     },
+    # Волна 2: Fantasy (Update 1)
     "ex_blobfish": {
-        "name": "Blobfish", "ico": "🐡", "update": "Fantasy", "stars": 110, "gems": 150_000,
-        "enchant": "charm", "desc": "Энчант Charm (+15% сила, монеты и гемы), Companion",
+        "name": "Blobfish", "ico": "🐡", "wave": "Fantasy (U1)", "stars": 100, "gems": 110_000,
+        "enchants": "charm", "desc": "32.5K dmg | Charm",
     },
     "ex_electric_slime": {
-        "name": "Electric Slime", "ico": "⚡", "update": "Fantasy", "stars": 180, "gems": 280_000,
-        "enchant": "glittering", "desc": "Энчант Glittering [UNIQUE], Companion",
+        "name": "Electric Slime", "ico": "⚡", "wave": "Fantasy (U1)", "stars": 180, "gems": 210_000,
+        "enchants": "glittering,chest_3", "desc": "75K dmg | Glittering, Chest Breaker III",
     },
     "ex_galaxy_dragon": {
-        "name": "Galaxy Dragon", "ico": "🐉", "update": "Fantasy", "stars": 450, "gems": 700_000,
-        "enchant": "magnet", "desc": "Энчант Magnet [UNIQUE], сильный Companion",
+        "name": "Galaxy Dragon", "ico": "🐉", "wave": "Fantasy (U1)", "stars": 420, "gems": 520_000,
+        "enchants": "magnet,fcoins_5", "desc": "275K dmg | Magnet, Fantasy Coins V",
+    },
+    # Волна 3: Fantasy II (Update 2)
+    "ex_guest_noob": {
+        "name": "Guest Noob", "ico": "🧱", "wave": "Fantasy II (U2)", "stars": 110, "gems": 150_000,
+        "enchants": "charm,str_2", "desc": "65K dmg | Charm, Strength II",
+    },
+    "ex_mushroom_king": {
+        "name": "Mushroom King", "ico": "🍄", "wave": "Fantasy II (U2)", "stars": 200, "gems": 290_000,
+        "enchants": "glittering,chest_3", "desc": "275K dmg | Glittering, Chest Breaker III",
+    },
+    "ex_storm_wolf": {
+        "name": "Storm Wolf", "ico": "🐺", "wave": "Fantasy II (U2)", "stars": 500, "gems": 750_000,
+        "enchants": "royalty,magnet,charm", "desc": "1.5M dmg | Royalty, Magnet, Charm",
     },
 }
 
+# Каноничные чары PSX 2021 (rollable=False для Best Friend и Strength II)
 ENCHANTS: Dict[str, Dict[str, Any]] = {
-    "coins_3":    {"name": "Coins III",         "ico": "💰", "w": 15.5, "unique": False, "coins_pct": 22,  "desc": "+22% Coins"},
-    "coins_5":    {"name": "Coins V",           "ico": "💰", "w": 7.0,  "unique": False, "coins_pct": 50,  "desc": "+50% Coins"},
-    "fcoins_3":   {"name": "Fantasy Coins III", "ico": "🌟", "w": 14.5, "unique": False, "fcoins_pct": 22, "desc": "+22% Fantasy Coins"},
-    "fcoins_5":   {"name": "Fantasy Coins V",   "ico": "🌟", "w": 6.5,  "unique": False, "fcoins_pct": 50, "desc": "+50% Fantasy Coins"},
-    "gems_3":     {"name": "Diamonds III",      "ico": "💎", "w": 13.5, "unique": False, "gems_pct": 20,   "desc": "+20% Diamonds"},
-    "gems_5":     {"name": "Diamonds V",        "ico": "💎", "w": 6.0,  "unique": False, "gems_pct": 42,   "desc": "+42% Diamonds"},
-    "str_3":      {"name": "Strength III",      "ico": "⚔️", "w": 13.5, "unique": False, "dmg_pct": 22,    "desc": "+22% сила пета"},
-    "str_5":      {"name": "Strength V",        "ico": "⚔️", "w": 6.0,  "unique": False, "dmg_pct": 48,    "desc": "+48% сила пета"},
-    "chest_3":    {"name": "Chest Breaker III", "ico": "💥", "w": 6.0,  "unique": False, "chest_pct": 55,  "desc": "+55% урон по босс-сундукам"},
-    "teamwork":   {"name": "Teamwork",          "ico": "🤝", "w": 5.0,  "unique": False, "team_pct": 12,   "desc": "+12% урон всей команде"},
-    "charm":      {"name": "Charm",             "ico": "🍀", "w": 2.5,  "unique": False, "dmg_pct": 15, "coins_pct": 15, "fcoins_pct": 15, "gems_pct": 15, "desc": "+15% сила, монеты и гемы"},
-    "glittering": {"name": "Glittering",        "ico": "✨", "w": 1.8,  "unique": True,  "gems_pct": 35, "glitter": True, "desc": "[UNIQUE] +35% гемов и бонус с ударов"},
-    "magnet":     {"name": "Magnet",            "ico": "🧲", "w": 1.4,  "unique": True,  "coins_pct": 28, "fcoins_pct": 28, "gems_pct": 24, "desc": "[UNIQUE] +28% монет и +24% гемов"},
-    "royalty":    {"name": "Royalty",           "ico": "👑", "w": 0.8,  "unique": True,  "dmg_pct": 60, "gems_pct": 50, "desc": "[UNIQUE] +60% сила и +50% гемов"},
+    "coins_3":        {"name": "Coins III",         "ico": "💰", "w": 15.0, "unique": False, "rollable": True,  "coins_pct": 50,  "desc": "+50% Coins"},
+    "coins_5":        {"name": "Coins V",           "ico": "💰", "w": 6.5,  "unique": False, "rollable": True,  "coins_pct": 100, "desc": "+100% Coins"},
+    "fcoins_3":       {"name": "Fantasy Coins III", "ico": "🌟", "w": 14.0, "unique": False, "rollable": True,  "fcoins_pct": 50, "desc": "+50% Fantasy Coins"},
+    "fcoins_5":       {"name": "Fantasy Coins V",   "ico": "🌟", "w": 6.0,  "unique": False, "rollable": True,  "fcoins_pct": 100,"desc": "+100% Fantasy Coins"},
+    "gems_3":         {"name": "Diamonds III",      "ico": "💎", "w": 13.0, "unique": False, "rollable": True,  "gems_pct": 30,   "desc": "+30% Diamonds"},
+    "gems_5":         {"name": "Diamonds V",        "ico": "💎", "w": 5.5,  "unique": False, "rollable": True,  "gems_pct": 60,   "desc": "+60% Diamonds"},
+    "str_2":          {"name": "Strength II",       "ico": "⚔️", "w": 0.0,  "unique": False, "rollable": False, "dmg_pct": 25,    "desc": "+25% сила пета"},
+    "str_3":          {"name": "Strength III",      "ico": "⚔️", "w": 13.0, "unique": False, "rollable": True,  "dmg_pct": 50,    "desc": "+50% сила пета"},
+    "str_5":          {"name": "Strength V",        "ico": "⚔️", "w": 5.5,  "unique": False, "rollable": True,  "dmg_pct": 100,   "desc": "+100% сила пета"},
+    "chest_3":        {"name": "Chest Breaker III", "ico": "💥", "w": 6.0,  "unique": False, "rollable": True,  "chest_pct": 75,  "desc": "+75% урон по босс-сундукам"},
+    "teamwork":       {"name": "Teamwork",          "ico": "🤝", "w": 5.0,  "unique": False, "rollable": True,  "team_pct": 15,   "desc": "+15% урон команде"},
+    "charm":          {"name": "Charm",             "ico": "🍀", "w": 3.5,  "unique": False, "rollable": True,  "dmg_pct": 10, "coins_pct": 10, "fcoins_pct": 10, "gems_pct": 10, "desc": "+10% урон, монеты и гемы"},
+    "super_teamwork": {"name": "Super Teamwork",    "ico": "🔥", "w": 2.2,  "unique": True,  "rollable": True,  "team_pct": 30,   "desc": "[UNIQUE] +30% урон всей команде (стакается)"},
+    "glittering":     {"name": "Glittering",        "ico": "✨", "w": 2.0,  "unique": True,  "rollable": True,  "gems_pct": 40, "glitter": True, "desc": "[UNIQUE] +40% гемов и бонус с ударов"},
+    "magnet":         {"name": "Magnet",            "ico": "🧲", "w": 1.6,  "unique": True,  "rollable": True,  "coins_pct": 25, "fcoins_pct": 25, "gems_pct": 25, "desc": "[UNIQUE] +25% ко всем валютам"},
+    "royalty":        {"name": "Royalty",           "ico": "👑", "w": 1.2,  "unique": True,  "rollable": True,  "dmg_pct": 100, "gems_pct": 100, "desc": "[UNIQUE] +100% сила и +100% Diamonds"},
+    "best_friend":    {"name": "Best Friend",       "ico": "💛", "w": 0.0,  "unique": True,  "rollable": False, "desc": "Сила = 100% среднего топ-4 стат-петов инвентаря"},
 }
 
+# Биомы Spawn World (9 зон) + Fantasy World I-II (5 островов, точные цены и HP сундуков из дока)
 BIOMES: List[Dict[str, Any]] = [
     # Spawn World (Coins)
     {
         "id": "town", "world": "spawn", "cur": "coins", "name": "Town", "ico": "🏡", "cost": 0,
-        "facility": "Shop, Golden, Ranks, VIP",
+        "facility": "Shop, Golden Machine, Ranks, VIP",
         "targets": [
-            {"name": "Кучка монет", "hp": 12,  "rew": 24,  "gems": 1},
-            {"name": "Ящик",        "hp": 55,  "rew": 110, "gems": 3},
-            {"name": "Сейф",        "hp": 220, "rew": 460, "gems": 9},
+            {"name": "Кучка монет", "hp": 10,  "rew": 22,  "gems": 1},
+            {"name": "Ящик",        "hp": 45,  "rew": 95,  "gems": 2},
+            {"name": "Сейф",        "hp": 180, "rew": 400, "gems": 7},
         ],
     },
     {
         "id": "forest", "world": "spawn", "cur": "coins", "name": "Forest", "ico": "🌲", "cost": 10_000,
         "facility": "Upgrades",
         "targets": [
-            {"name": "Лесные монеты", "hp": 180,   "rew": 270,   "gems": 4},
-            {"name": "Лесной ящик",   "hp": 840,   "rew": 1_350, "gems": 11},
-            {"name": "Лесной сейф",   "hp": 3_400, "rew": 5_800, "gems": 32},
+            {"name": "Лесные монеты", "hp": 140,   "rew": 240,   "gems": 3},
+            {"name": "Лесной ящик",   "hp": 620,   "rew": 1_200, "gems": 9},
+            {"name": "Лесной сейф",   "hp": 2_500, "rew": 5_000, "gems": 26},
         ],
     },
     {
         "id": "beach", "world": "spawn", "cur": "coins", "name": "Beach", "ico": "🏖", "cost": 75_000,
-        "facility": "Fusing Machine",
+        "facility": "Fusing Machine (2.5K 💎)",
         "targets": [
-            {"name": "Ракушки",      "hp": 1_450,  "rew": 2_150,  "gems": 13},
-            {"name": "Пляжный ящик", "hp": 6_800,  "rew": 10_800, "gems": 38},
-            {"name": "Пляжный сейф", "hp": 27_000, "rew": 46_000, "gems": 105},
+            {"name": "Ракушки",      "hp": 950,    "rew": 1_900,  "gems": 11},
+            {"name": "Пляжный ящик", "hp": 4_200,  "rew": 9_500,  "gems": 32},
+            {"name": "Пляжный сейф", "hp": 17_000, "rew": 41_000, "gems": 90},
         ],
     },
     {
         "id": "mine", "world": "spawn", "cur": "coins", "name": "Mine", "ico": "⛏", "cost": 400_000,
         "facility": "Rainbow Machine",
         "targets": [
-            {"name": "Самородки",     "hp": 8_200,   "rew": 13_500,  "gems": 42},
-            {"name": "Вагонетка",     "hp": 38_000,  "rew": 70_000,  "gems": 115},
-            {"name": "Кристал. сейф", "hp": 155_000, "rew": 300_000, "gems": 330},
+            {"name": "Самородки",     "hp": 3_800,  "rew": 12_000,  "gems": 36},
+            {"name": "Вагонетка",     "hp": 17_000, "rew": 62_000,  "gems": 100},
+            {"name": "Кристал. сейф", "hp": 70_000, "rew": 270_000, "gems": 290},
         ],
     },
     {
         "id": "winter", "world": "spawn", "cur": "coins", "name": "Winter", "ico": "❄️", "cost": 1_250_000,
-        "facility": "Зимняя локация",
+        "facility": "Snow и Ice Eggs",
         "targets": [
-            {"name": "Снежные монеты", "hp": 38_000,  "rew": 82_000,    "gems": 105},
-            {"name": "Зимний ящик",    "hp": 175_000, "rew": 410_000,   "gems": 280},
-            {"name": "Зимний сейф",    "hp": 720_000, "rew": 1_800_000, "gems": 780},
+            {"name": "Снежные монеты", "hp": 13_000,  "rew": 75_000,    "gems": 90},
+            {"name": "Зимний ящик",    "hp": 58_000,  "rew": 370_000,   "gems": 240},
+            {"name": "Зимний сейф",    "hp": 240_000, "rew": 1_650_000, "gems": 680},
         ],
     },
     {
         "id": "glacier", "world": "spawn", "cur": "coins", "name": "Glacier", "ico": "🧊", "cost": 5_500_000,
-        "facility": "Ледник",
+        "facility": "Icicle и Yeti Eggs",
         "targets": [
-            {"name": "Льдинки",      "hp": 165_000,   "rew": 520_000,    "gems": 230},
-            {"name": "Ледяной ящик", "hp": 760_000,   "rew": 2_700_000,  "gems": 620},
-            {"name": "Ледяной сейф", "hp": 3_100_000, "rew": 11_500_000, "gems": 1_700},
+            {"name": "Льдинки",      "hp": 34_000,  "rew": 480_000,    "gems": 200},
+            {"name": "Ледяной ящик", "hp": 155_000, "rew": 2_450_000,  "gems": 540},
+            {"name": "Ледяной сейф", "hp": 640_000, "rew": 10_500_000, "gems": 1_500},
         ],
     },
     {
         "id": "desert", "world": "spawn", "cur": "coins", "name": "Desert", "ico": "🏜", "cost": 16_500_000,
-        "facility": "Пирамиды",
+        "facility": "Cactus и Spiked Eggs",
         "targets": [
-            {"name": "Песчаные монеты", "hp": 660_000,    "rew": 3_100_000,  "gems": 480},
-            {"name": "Ящик Фараона",    "hp": 2_900_000,  "rew": 16_000_000, "gems": 1_300},
-            {"name": "Сейф Пирамиды",   "hp": 12_000_000, "rew": 68_000_000, "gems": 3_400},
+            {"name": "Песчаные монеты", "hp": 75_000,    "rew": 2_800_000,  "gems": 420},
+            {"name": "Ящик Фараона",    "hp": 340_000,   "rew": 14_500_000, "gems": 1_150},
+            {"name": "Сейф Пирамиды",   "hp": 1_400_000, "rew": 62_000_000, "gems": 3_000},
         ],
     },
     {
         "id": "volcano", "world": "spawn", "cur": "coins", "name": "Volcano", "ico": "🌋", "cost": 50_000_000,
-        "facility": "Magma Chest",
-        "boss_chest": {"key": "magma", "name": "Magma Chest", "hp": 100_000_000, "rew": 230_000_000, "gems": 10_000},
+        "facility": "Magma Chest (200M HP)",
+        "boss_chest": {"key": "magma", "name": "Magma Chest", "hp": 200_000_000, "rew": 260_000_000, "gems": 9_000},
         "targets": [
-            {"name": "Лавовые монеты", "hp": 2_500_000,  "rew": 15_500_000,  "gems": 1_050},
-            {"name": "Обсидиан. ящик", "hp": 11_500_000, "rew": 80_000_000,  "gems": 2_800},
-            {"name": "Сейф Вулкана",   "hp": 48_000_000, "rew": 330_000_000, "gems": 7_200},
+            {"name": "Лавовые монеты", "hp": 160_000,   "rew": 14_000_000,  "gems": 920},
+            {"name": "Обсидиан. ящик", "hp": 720_000,   "rew": 72_000_000,  "gems": 2_500},
+            {"name": "Сейф Вулкана",   "hp": 3_000_000, "rew": 310_000_000, "gems": 6_400},
         ],
     },
     {
         "id": "cave", "world": "spawn", "cur": "coins", "name": "Cave", "ico": "🕳", "cost": 250_000_000,
-        "facility": "Пушка в Fantasy World",
+        "facility": "Портал в Fantasy World",
         "targets": [
-            {"name": "Пещерные монеты", "hp": 6_400_000,   "rew": 70_000_000,    "gems": 2_200},
-            {"name": "Древний ящик",    "hp": 29_000_000,  "rew": 360_000_000,   "gems": 5_600},
-            {"name": "Древний сейф",    "hp": 120_000_000, "rew": 1_550_000_000, "gems": 14_000},
+            {"name": "Пещерные монеты", "hp": 350_000,   "rew": 65_000_000,    "gems": 1_900},
+            {"name": "Древний ящик",    "hp": 1_600_000, "rew": 340_000_000,   "gems": 4_900},
+            {"name": "Древний сейф",    "hp": 6_800_000, "rew": 1_450_000_000, "gems": 12_500},
         ],
     },
-    # Fantasy World I & II (Fantasy Coins)
+    # Fantasy World I & II (точные цены открытия из документа: 0 / 85K / 525K / 3.5M / 18.5M)
     {
         "id": "enchanted", "world": "fantasy", "cur": "fantasy_coins", "name": "Enchanted Forest", "ico": "✨", "cost": 0,
-        "facility": "Enchanting Circle",
+        "facility": "Enchanting Circle (10K 💎)",
         "targets": [
-            {"name": "Волшебные монеты", "hp": 12_500_000,  "rew": 6_000,   "gems": 3_000},
-            {"name": "Сундук Леса",      "hp": 58_000_000,  "rew": 28_500,  "gems": 7_500},
-            {"name": "Сейф Фей",         "hp": 235_000_000, "rew": 115_000, "gems": 19_000},
+            {"name": "Волшебные монеты", "hp": 900_000,    "rew": 2_600,  "gems": 2_600},
+            {"name": "Сундук Леса",      "hp": 4_200_000,  "rew": 12_500, "gems": 6_500},
+            {"name": "Сейф Фей",         "hp": 18_000_000, "rew": 52_000, "gems": 16_500},
         ],
     },
     {
-        "id": "ancient", "world": "fantasy", "cur": "fantasy_coins", "name": "Ancient Island", "ico": "🏛", "cost": 250_000,
-        "facility": "Ancient Chest",
-        "boss_chest": {"key": "ancient", "name": "Ancient Chest", "hp": 1_500_000_000, "rew": 940_000, "gems": 24_000},
+        "id": "ancient", "world": "fantasy", "cur": "fantasy_coins", "name": "Ancient Island", "ico": "🏛", "cost": 85_000,
+        "facility": "Ancient Chest (1B HP)",
+        "boss_chest": {"key": "ancient", "name": "Ancient Chest", "hp": 1_000_000_000, "rew": 380_000, "gems": 21_000},
         "targets": [
-            {"name": "Древние монеты",  "hp": 31_000_000,  "rew": 46_000,  "gems": 4_600},
-            {"name": "Реликтовый ящик", "hp": 145_000_000, "rew": 225_000, "gems": 11_500},
-            {"name": "Сейф Руин",       "hp": 590_000_000, "rew": 940_000, "gems": 28_000},
+            {"name": "Древние монеты",  "hp": 2_400_000,  "rew": 14_000,  "gems": 3_900},
+            {"name": "Реликтовый ящик", "hp": 11_000_000, "rew": 68_000,  "gems": 9_800},
+            {"name": "Сейф Руин",       "hp": 46_000_000, "rew": 280_000, "gems": 24_000},
         ],
     },
     {
-        "id": "samurai", "world": "fantasy", "cur": "fantasy_coins", "name": "Samurai Island", "ico": "⛩", "cost": 2_500_000,
-        "facility": "Остров Самураев",
+        "id": "samurai", "world": "fantasy", "cur": "fantasy_coins", "name": "Samurai Island", "ico": "⛩", "cost": 525_000,
+        "facility": "Samurai Egg",
         "targets": [
-            {"name": "Монеты Самурая", "hp": 86_000_000,    "rew": 240_000,   "gems": 7_000},
-            {"name": "Ящик Катаны",    "hp": 400_000_000,   "rew": 1_200_000, "gems": 17_500},
-            {"name": "Сейф Сёгуна",    "hp": 1_650_000_000, "rew": 4_800_000, "gems": 42_000},
+            {"name": "Монеты Самурая", "hp": 7_500_000,   "rew": 72_000,    "gems": 6_000},
+            {"name": "Ящик Катаны",    "hp": 34_000_000,  "rew": 350_000,   "gems": 15_000},
+            {"name": "Сейф Сёгуна",    "hp": 145_000_000, "rew": 1_450_000, "gems": 36_000},
         ],
     },
     {
-        "id": "candy", "world": "fantasy", "cur": "fantasy_coins", "name": "Candy Island", "ico": "🍬", "cost": 15_000_000,
+        "id": "candy", "world": "fantasy", "cur": "fantasy_coins", "name": "Candy Island", "ico": "🍬", "cost": 3_500_000,
         "facility": "Rainbow Egg",
         "targets": [
-            {"name": "Конфетные монеты", "hp": 235_000_000,   "rew": 1_100_000,  "gems": 10_200},
-            {"name": "Карамельный ящик", "hp": 1_080_000_000, "rew": 5_400_000,  "gems": 25_000},
-            {"name": "Сахарный сейф",    "hp": 4_300_000_000, "rew": 22_500_000, "gems": 58_000},
+            {"name": "Конфетные монеты", "hp": 24_000_000,  "rew": 320_000,   "gems": 8_800},
+            {"name": "Карамельный ящик", "hp": 110_000_000, "rew": 1_550_000, "gems": 21_500},
+            {"name": "Сахарный сейф",    "hp": 460_000_000, "rew": 6_400_000, "gems": 50_000},
         ],
     },
     {
-        "id": "haunted", "world": "fantasy", "cur": "fantasy_coins", "name": "Haunted Island", "ico": "👻", "cost": 65_000_000,
-        "facility": "Haunted Chest",
-        "boss_chest": {"key": "haunted", "name": "Haunted Chest", "hp": 36_000_000_000, "rew": 90_000_000, "gems": 70_000},
+        "id": "haunted", "world": "fantasy", "cur": "fantasy_coins", "name": "Haunted Island", "ico": "👻", "cost": 18_500_000,
+        "facility": "Haunted Chest (12.5B HP)",
+        "boss_chest": {"key": "haunted", "name": "Haunted Chest", "hp": 12_500_000_000, "rew": 24_000_000, "gems": 60_000},
         "targets": [
-            {"name": "Призрачные монеты", "hp": 680_000_000,    "rew": 5_400_000,   "gems": 14_500},
-            {"name": "Старый ящик",       "hp": 3_100_000_000,  "rew": 28_000_000,  "gems": 36_000},
-            {"name": "Проклятый сейф",    "hp": 12_500_000_000, "rew": 120_000_000, "gems": 85_000},
+            {"name": "Призрачные монеты", "hp": 75_000_000,    "rew": 1_400_000,  "gems": 12_500},
+            {"name": "Старый ящик",       "hp": 340_000_000,   "rew": 6_800_000,  "gems": 31_000},
+            {"name": "Проклятый сейф",    "hp": 1_400_000_000, "rew": 28_000_000, "gems": 72_000},
         ],
     },
 ]
@@ -259,121 +286,119 @@ FANTASY_BIOMES: List[Dict[str, Any]] = [b for b in BIOMES if b["world"] == "fant
 SPAWN_ORDER: List[str] = [b["id"] for b in SPAWN_BIOMES]
 FANTASY_ORDER: List[str] = [b["id"] for b in FANTASY_BIOMES]
 
+# Каноничная таблица статов 2021 (Update 0 - Update 2):
+#   Cat (2) -> Domortuus (23.5K, RB ~165K) -> Samurai Dragon (780K, RB 5.46M) -> Phantom Wolf (2.5M, RB 17.5M!)
+#   Exclusive Shop: фиксированный урон 2021 (Doge 800 .. Storm Wolf 1.5M)
+#   Huge Cat: Best Friend (100% среднего топ-4 стат-петов) + Strength V (+100%)
 PETS: Dict[str, Dict[str, Any]] = {
     # Town
     "cat":              {"name": "Cat",              "rar": "basic",     "ico": "🐱", "power": 2},
     "dog":              {"name": "Dog",              "rar": "basic",     "ico": "🐶", "power": 3},
     "bunny":            {"name": "Bunny",            "rar": "basic",     "ico": "🐰", "power": 5},
-    "chick":            {"name": "Chick",            "rar": "rare",      "ico": "🐥", "power": 8},
-    "dalmatian":        {"name": "Dalmatian",        "rar": "rare",      "ico": "🐕", "power": 13},
-    "corgi":            {"name": "Corgi",            "rar": "epic",      "ico": "🦊", "power": 20},
+    "chick":            {"name": "Chick",            "rar": "rare",      "ico": "🐥", "power": 7},
+    "dalmatian":        {"name": "Dalmatian",        "rar": "rare",      "ico": "🐕", "power": 11},
+    "corgi":            {"name": "Corgi",            "rar": "epic",      "ico": "🦊", "power": 18},
     # Forest
-    "squirrel":         {"name": "Squirrel",         "rar": "basic",     "ico": "🐿", "power": 28},
-    "piggy":            {"name": "Piggy",            "rar": "basic",     "ico": "🐷", "power": 38},
-    "deer":             {"name": "Deer",             "rar": "rare",      "ico": "🦌", "power": 55},
-    "fox":              {"name": "Forest Fox",       "rar": "epic",      "ico": "🦊", "power": 82},
-    "raccoon":          {"name": "Raccoon",          "rar": "rare",      "ico": "🦝", "power": 98},
-    "owl":              {"name": "Forest Owl",       "rar": "epic",      "ico": "🦉", "power": 145},
-    "bear":             {"name": "Grizzly Bear",     "rar": "legendary", "ico": "🐻", "power": 260},
+    "squirrel":         {"name": "Squirrel",         "rar": "basic",     "ico": "🐿", "power": 24},
+    "piggy":            {"name": "Piggy",            "rar": "basic",     "ico": "🐷", "power": 32},
+    "deer":             {"name": "Deer",             "rar": "rare",      "ico": "🦌", "power": 46},
+    "fox":              {"name": "Forest Fox",       "rar": "epic",      "ico": "🦊", "power": 65},
+    "raccoon":          {"name": "Raccoon",          "rar": "rare",      "ico": "🦝", "power": 82},
+    "owl":              {"name": "Forest Owl",       "rar": "epic",      "ico": "🦉", "power": 115},
+    "bear":             {"name": "Grizzly Bear",     "rar": "legendary", "ico": "🐻", "power": 170},
     # Beach
-    "crab":             {"name": "Crab",             "rar": "basic",     "ico": "🦀", "power": 300},
-    "turtle":           {"name": "Sea Turtle",       "rar": "rare",      "ico": "🐢", "power": 420},
-    "ducky":            {"name": "Rubber Ducky",     "rar": "epic",      "ico": "🦆", "power": 610},
-    "shark":            {"name": "Baby Shark",       "rar": "rare",      "ico": "🦈", "power": 820},
-    "monkey":           {"name": "Beach Monkey",     "rar": "epic",      "ico": "🐒", "power": 1_200},
-    "parrot":           {"name": "Tropical Parrot",  "rar": "legendary", "ico": "🦜", "power": 2_150},
+    "crab":             {"name": "Crab",             "rar": "basic",     "ico": "🦀", "power": 210},
+    "turtle":           {"name": "Sea Turtle",       "rar": "rare",      "ico": "🐢", "power": 290},
+    "ducky":            {"name": "Rubber Ducky",     "rar": "epic",      "ico": "🦆", "power": 410},
+    "shark":            {"name": "Baby Shark",       "rar": "rare",      "ico": "🦈", "power": 520},
+    "monkey":           {"name": "Beach Monkey",     "rar": "epic",      "ico": "🐒", "power": 720},
+    "parrot":           {"name": "Tropical Parrot",  "rar": "legendary", "ico": "🦜", "power": 1_050},
     # Mine
-    "bat":              {"name": "Cave Bat",         "rar": "basic",     "ico": "🦇", "power": 2_500},
-    "mole":             {"name": "Miner Mole",       "rar": "rare",      "ico": "🐹", "power": 3_600},
-    "golem":            {"name": "Rock Golem",       "rar": "epic",      "ico": "🪨", "power": 5_400},
-    "geode_cat":        {"name": "Geode Cat",        "rar": "rare",      "ico": "💎", "power": 7_400},
-    "crystal_fox":      {"name": "Crystal Fox",      "rar": "epic",      "ico": "🔷", "power": 11_200},
-    "amethyst_dragon":  {"name": "Amethyst Dragon",  "rar": "legendary", "ico": "🐉", "power": 20_000},
+    "bat":              {"name": "Cave Bat",         "rar": "basic",     "ico": "🦇", "power": 1_150},
+    "mole":             {"name": "Miner Mole",       "rar": "rare",      "ico": "🐹", "power": 1_550},
+    "golem":            {"name": "Rock Golem",       "rar": "epic",      "ico": "🪨", "power": 2_100},
+    "geode_cat":        {"name": "Geode Cat",        "rar": "rare",      "ico": "💎", "power": 2_600},
+    "crystal_fox":      {"name": "Crystal Fox",      "rar": "epic",      "ico": "🔷", "power": 3_400},
+    "amethyst_dragon":  {"name": "Amethyst Dragon",  "rar": "legendary", "ico": "🐉", "power": 4_600},
     # Winter
-    "penguin":          {"name": "Penguin",          "rar": "basic",     "ico": "🐧", "power": 23_000},
-    "snow_cat":         {"name": "Snow Cat",         "rar": "rare",      "ico": "🐱", "power": 32_000},
-    "polar_bear":       {"name": "Polar Bear",       "rar": "epic",      "ico": "🐻‍❄️", "power": 48_000},
-    "arctic_fox":       {"name": "Arctic Fox",       "rar": "rare",      "ico": "🦊", "power": 64_000},
-    "husky":            {"name": "Frost Husky",      "rar": "epic",      "ico": "🐺", "power": 96_000},
-    "ice_griffin":      {"name": "Ice Griffin",      "rar": "legendary", "ico": "🦅", "power": 165_000},
+    "penguin":          {"name": "Penguin",          "rar": "basic",     "ico": "🐧", "power": 4_900},
+    "snow_cat":         {"name": "Snow Cat",         "rar": "rare",      "ico": "🐱", "power": 6_100},
+    "polar_bear":       {"name": "Polar Bear",       "rar": "epic",      "ico": "🐻‍❄️", "power": 7_800},
+    "arctic_fox":       {"name": "Arctic Fox",       "rar": "rare",      "ico": "🦊", "power": 8_600},
+    "husky":            {"name": "Frost Husky",      "rar": "epic",      "ico": "🐺", "power": 10_200},
+    "ice_griffin":      {"name": "Ice Griffin",      "rar": "legendary", "ico": "🦅", "power": 12_500},
     # Glacier
-    "walrus":           {"name": "Walrus",           "rar": "basic",     "ico": "🦭", "power": 185_000},
-    "icicle_dog":       {"name": "Icicle Dog",       "rar": "rare",      "ico": "🐶", "power": 265_000},
-    "frost_wolf":       {"name": "Frost Wolf",       "rar": "epic",      "ico": "🐺", "power": 395_000},
-    "snow_leopard":     {"name": "Snow Leopard",     "rar": "rare",      "ico": "🐆", "power": 520_000},
-    "yeti":             {"name": "Yeti",             "rar": "epic",      "ico": "🦍", "power": 760_000},
-    "glacier_dragon":   {"name": "Glacier Dragon",   "rar": "legendary", "ico": "🐲", "power": 1_300_000},
+    "walrus":           {"name": "Walrus",           "rar": "basic",     "ico": "🦭", "power": 11_000},
+    "icicle_dog":       {"name": "Icicle Dog",       "rar": "rare",      "ico": "🐶", "power": 12_200},
+    "frost_wolf":       {"name": "Frost Wolf",       "rar": "epic",      "ico": "🐺", "power": 13_800},
+    "snow_leopard":     {"name": "Snow Leopard",     "rar": "rare",      "ico": "🐆", "power": 14_500},
+    "yeti":             {"name": "Yeti",             "rar": "epic",      "ico": "🦍", "power": 15_800},
+    "glacier_dragon":   {"name": "Glacier Dragon",   "rar": "legendary", "ico": "🐲", "power": 17_200},
     # Desert
-    "camel":            {"name": "Camel",            "rar": "basic",     "ico": "🐪", "power": 1_450_000},
-    "scorpion":         {"name": "Scorpion",         "rar": "rare",      "ico": "🦂", "power": 2_050_000},
-    "desert_cat":       {"name": "Desert Cat",       "rar": "epic",      "ico": "🐱", "power": 3_050_000},
-    "cobra":            {"name": "Royal Cobra",      "rar": "rare",      "ico": "🐍", "power": 4_000_000},
-    "anubis":           {"name": "Anubis Jackal",    "rar": "epic",      "ico": "🐺", "power": 6_000_000},
-    "sphinx":           {"name": "Golden Sphinx",    "rar": "legendary", "ico": "🦁", "power": 10_200_000},
+    "camel":            {"name": "Camel",            "rar": "basic",     "ico": "🐪", "power": 14_800},
+    "scorpion":         {"name": "Scorpion",         "rar": "rare",      "ico": "🦂", "power": 16_000},
+    "desert_cat":       {"name": "Desert Cat",       "rar": "epic",      "ico": "🐱", "power": 17_200},
+    "cobra":            {"name": "Royal Cobra",      "rar": "rare",      "ico": "🐍", "power": 17_900},
+    "anubis":           {"name": "Anubis Jackal",    "rar": "epic",      "ico": "🐺", "power": 18_800},
+    "sphinx":           {"name": "Golden Sphinx",    "rar": "legendary", "ico": "🦁", "power": 19_800},
     # Volcano
-    "fire_slime":       {"name": "Fire Slime",       "rar": "basic",     "ico": "🔥", "power": 11_500_000},
-    "lava_dog":         {"name": "Lava Dog",         "rar": "rare",      "ico": "🐶", "power": 16_000_000},
-    "obsidian_cat":     {"name": "Obsidian Cat",     "rar": "epic",      "ico": "🐈‍⬛", "power": 23_000_000},
-    "magma_fox":        {"name": "Magma Fox",        "rar": "rare",      "ico": "🦊", "power": 31_000_000},
-    "inferno_hound":    {"name": "Inferno Hound",    "rar": "epic",      "ico": "🐺", "power": 45_000_000},
-    "phoenix":          {"name": "Volcano Phoenix",  "rar": "legendary", "ico": "🐦‍🔥", "power": 74_000_000},
-    "hell_dragon":      {"name": "Hellfire Dragon",  "rar": "mythical",  "ico": "🐉", "power": 145_000_000},
-    # Dominus Egg (100% канон PSX 2021: Infernus, Frigidus, Empyreus, Domortuus)
-    "dom_infernus":     {"name": "Dominus Infernus", "rar": "epic",      "ico": "🔥", "power": 92_000_000},
-    "dom_frigidus":     {"name": "Dominus Frigidus", "rar": "epic",      "ico": "💠", "power": 96_000_000},
-    "dom_empyreus":     {"name": "Dominus Empyreus", "rar": "legendary", "ico": "⚜️", "power": 185_000_000},
-    "domortuus":        {"name": "Domortuus",        "rar": "mythical",  "ico": "💀", "power": 420_000_000},
-    # Fantasy I - Enchanted
-    "froggy":           {"name": "Froggy",           "rar": "basic",     "ico": "🐸", "power": 150_000_000},
-    "cyclops":          {"name": "Cyclops",          "rar": "rare",      "ico": "👁", "power": 220_000_000},
-    "enchanted_cat":    {"name": "Enchanted Cat",    "rar": "epic",      "ico": "🐱", "power": 330_000_000},
-    "peacock":          {"name": "Peacock",          "rar": "legendary", "ico": "🦚", "power": 540_000_000},
-    "fairy":            {"name": "Fairy",            "rar": "mythical",  "ico": "🧚", "power": 920_000_000},
-    # Fantasy I - Ancient
-    "goblin":           {"name": "Goblin",           "rar": "basic",     "ico": "👺", "power": 390_000_000},
-    "crocodile":        {"name": "Crocodile",        "rar": "rare",      "ico": "🐊", "power": 570_000_000},
-    "dino":             {"name": "Dino",             "rar": "epic",      "ico": "🦖", "power": 860_000_000},
-    "king_cobra":       {"name": "King Cobra",       "rar": "legendary", "ico": "🐍", "power": 1_400_000_000},
-    "ancient_sphinx":   {"name": "Ancient Sphinx",   "rar": "mythical",  "ico": "🦁", "power": 2_400_000_000},
-    # Fantasy I - Samurai
-    "panda":            {"name": "Panda",            "rar": "basic",     "ico": "🐼", "power": 1_050_000_000},
-    "axolotl":          {"name": "Axolotl",          "rar": "rare",      "ico": "🦎", "power": 1_550_000_000},
-    "white_tiger":      {"name": "White Tiger",      "rar": "epic",      "ico": "🐯", "power": 2_350_000_000},
-    "samurai_bull":     {"name": "Samurai Bull",     "rar": "legendary", "ico": "🐂", "power": 3_900_000_000},
-    "samurai_dragon":   {"name": "Samurai Dragon",   "rar": "mythical",  "ico": "🐲", "power": 6_800_000_000},
-    # Fantasy II - Candy
-    "cc_lamb":          {"name": "Cotton Candy Lamb","rar": "basic",     "ico": "🐑", "power": 2_900_000_000},
-    "rainbow_fish":     {"name": "Rainbow Fish",     "rar": "rare",      "ico": "🐠", "power": 4_300_000_000},
-    "cupcake":          {"name": "Cupcake",          "rar": "epic",      "ico": "🧁", "power": 6_600_000_000},
-    "unicorn":          {"name": "Unicorn",          "rar": "legendary", "ico": "🦄", "power": 11_000_000_000},
-    "rainbow_dragon":   {"name": "Rainbow Dragon",   "rar": "mythical",  "ico": "🌈", "power": 19_000_000_000},
-    # Fantasy II - Haunted (канон 2021: Agony и Phantom Wolf)
-    "skele":            {"name": "Skele",            "rar": "basic",     "ico": "💀", "power": 8_000_000_000},
-    "ghost":            {"name": "Ghost",            "rar": "rare",      "ico": "👻", "power": 12_000_000_000},
-    "reaper":           {"name": "Reaper",           "rar": "epic",      "ico": "☠️", "power": 18_500_000_000},
-    "willow_wisp":      {"name": "Willow Wisp",      "rar": "legendary", "ico": "🕯", "power": 30_000_000_000},
-    "shadow_griffin":   {"name": "Shadow Griffin",   "rar": "legendary", "ico": "🦅", "power": 43_000_000_000},
-    "agony":            {"name": "Agony",            "rar": "mythical",  "ico": "😈", "power": 68_000_000_000},
-    "phantom_wolf":     {"name": "Phantom Wolf",     "rar": "mythical",  "ico": "🐺", "power": 108_000_000_000},
-    # Exclusive Shop (Release Update 0 + Fantasy Update 1) + Achievement Dragon
-    "ach_dragon":       {"name": "Achievement Dragon","rar": "exclusive","ico": "🏅", "power": 50, "bf_mult": 0.85},
-    "ex_doge":          {"name": "Doge",             "rar": "exclusive", "ico": "🐕", "power": 50, "bf_mult": 0.84},
-    "ex_chest_mimic":   {"name": "Chest Mimic",      "rar": "exclusive", "ico": "📦", "power": 50, "bf_mult": 0.88},
-    "ex_dominus_astra": {"name": "Dominus Astra",    "rar": "exclusive", "ico": "🌌", "power": 50, "bf_mult": 0.96},
-    "ex_blobfish":      {"name": "Blobfish",         "rar": "exclusive", "ico": "🐡", "power": 50, "bf_mult": 0.86},
-    "ex_electric_slime":{"name": "Electric Slime",   "rar": "exclusive", "ico": "⚡", "power": 50, "bf_mult": 0.90},
-    "ex_galaxy_dragon": {"name": "Galaxy Dragon",    "rar": "exclusive", "ico": "🐉", "power": 50, "bf_mult": 0.98},
-    # Только постоянные нужные Хуги (сезонные ивентовые хуги убраны до будущих ивентов)
-    "huge_cat":         {"name": "Huge Cat",         "rar": "huge",      "ico": "🐱", "power": 100, "bf_mult": 1.15, "perm": True},
-    "huge_crystal_dog": {"name": "Huge Crystal Dog", "rar": "huge",      "ico": "💎", "power": 100, "bf_mult": 1.18, "perm": True},
+    "fire_slime":       {"name": "Fire Slime",       "rar": "basic",     "ico": "🔥", "power": 16_500},
+    "lava_dog":         {"name": "Lava Dog",         "rar": "rare",      "ico": "🐶", "power": 17_800},
+    "obsidian_cat":     {"name": "Obsidian Cat",     "rar": "epic",      "ico": "🐈‍⬛", "power": 19_000},
+    "magma_fox":        {"name": "Magma Fox",        "rar": "rare",      "ico": "🦊", "power": 19_600},
+    "inferno_hound":    {"name": "Inferno Hound",    "rar": "epic",      "ico": "🐺", "power": 20_600},
+    "phoenix":          {"name": "Volcano Phoenix",  "rar": "legendary", "ico": "🐦‍🔥", "power": 21_500},
+    "hell_dragon":      {"name": "Hellfire Dragon",  "rar": "legendary", "ico": "🐉", "power": 22_200},
+    # Dominus Egg (Канон Update 0: Domortuus = Legendary, 1%, Rainbow ~165K)
+    "dom_infernus":     {"name": "Dominus Infernus", "rar": "epic",      "ico": "🔥", "power": 17_000},
+    "dom_frigidus":     {"name": "Dominus Frigidus", "rar": "epic",      "ico": "💠", "power": 17_500},
+    "dom_empyreus":     {"name": "Dominus Empyreus", "rar": "legendary", "ico": "⚜️", "power": 20_000},
+    "domortuus":        {"name": "Domortuus",        "rar": "legendary", "ico": "💀", "power": 23_500},
+    # Fantasy I (Update 1) — мификов ещё не было, топ — Samurai Dragon (Legendary)
+    "froggy":           {"name": "Froggy",           "rar": "basic",     "ico": "🐸", "power": 32_000},
+    "cyclops":          {"name": "Cyclops",          "rar": "rare",      "ico": "👁", "power": 46_000},
+    "enchanted_cat":    {"name": "Enchanted Cat",    "rar": "epic",      "ico": "🐱", "power": 68_000},
+    "peacock":          {"name": "Peacock",          "rar": "legendary", "ico": "🦚", "power": 105_000},
+    "fairy":            {"name": "Fairy",            "rar": "legendary", "ico": "🧚", "power": 145_000},
+    "goblin":           {"name": "Goblin",           "rar": "basic",     "ico": "👺", "power": 95_000},
+    "crocodile":        {"name": "Crocodile",        "rar": "rare",      "ico": "🐊", "power": 135_000},
+    "dino":             {"name": "Dino",             "rar": "epic",      "ico": "🦖", "power": 195_000},
+    "king_cobra":       {"name": "King Cobra",       "rar": "legendary", "ico": "🐍", "power": 270_000},
+    "ancient_sphinx":   {"name": "Ancient Sphinx",   "rar": "legendary", "ico": "🦁", "power": 340_000},
+    "panda":            {"name": "Panda",            "rar": "basic",     "ico": "🐼", "power": 210_000},
+    "axolotl":          {"name": "Axolotl",          "rar": "rare",      "ico": "🦎", "power": 290_000},
+    "white_tiger":      {"name": "White Tiger",      "rar": "epic",      "ico": "🐯", "power": 410_000},
+    "samurai_bull":     {"name": "Samurai Bull",     "rar": "legendary", "ico": "🐂", "power": 580_000},
+    "samurai_dragon":   {"name": "Samurai Dragon",   "rar": "legendary", "ico": "🐲", "power": 780_000},
+    # Fantasy II (Update 2) — Candy & Haunted; Phantom Wolf — 1-й Mythical в PSX (RB 17.5M!)
+    "cc_lamb":          {"name": "Cotton Candy Lamb","rar": "basic",     "ico": "🐑", "power": 480_000},
+    "rainbow_fish":     {"name": "Rainbow Fish",     "rar": "rare",      "ico": "🐠", "power": 680_000},
+    "cupcake":          {"name": "Cupcake",          "rar": "epic",      "ico": "🧁", "power": 960_000},
+    "unicorn":          {"name": "Unicorn",          "rar": "legendary", "ico": "🦄", "power": 1_350_000},
+    "rainbow_dragon":   {"name": "Rainbow Dragon",   "rar": "legendary", "ico": "🌈", "power": 1_750_000},
+    "skele":            {"name": "Skele",            "rar": "basic",     "ico": "💀", "power": 850_000},
+    "ghost":            {"name": "Ghost",            "rar": "rare",      "ico": "👻", "power": 1_150_000},
+    "reaper":           {"name": "Reaper",           "rar": "epic",      "ico": "☠️", "power": 1_550_000},
+    "willow_wisp":      {"name": "Willow Wisp",      "rar": "legendary", "ico": "🕯", "power": 1_850_000},
+    "shadow_griffin":   {"name": "Shadow Griffin",   "rar": "legendary", "ico": "🦅", "power": 2_050_000},
+    "agony":            {"name": "Agony",            "rar": "legendary", "ico": "😈", "power": 2_200_000},
+    "phantom_wolf":     {"name": "Phantom Wolf",     "rar": "mythical",  "ico": "🐺", "power": 2_500_000},
+    # Exclusive Shop (Волны 1-3: жёстко фиксированный урон 2021, без Companion!)
+    "ach_dragon":       {"name": "Achievement Dragon","rar": "exclusive","ico": "🏅", "power": 25_000},
+    "ex_doge":          {"name": "Doge",             "rar": "exclusive", "ico": "🐕", "power": 800},
+    "ex_chest_mimic":   {"name": "Chest Mimic",      "rar": "exclusive", "ico": "📦", "power": 4_000},
+    "ex_dominus_astra": {"name": "Dominus Astra",    "rar": "exclusive", "ico": "🌌", "power": 17_500},
+    "ex_blobfish":      {"name": "Blobfish",         "rar": "exclusive", "ico": "🐡", "power": 32_500},
+    "ex_electric_slime":{"name": "Electric Slime",   "rar": "exclusive", "ico": "⚡", "power": 75_000},
+    "ex_galaxy_dragon": {"name": "Galaxy Dragon",    "rar": "exclusive", "ico": "🐉", "power": 275_000},
+    "ex_guest_noob":    {"name": "Guest Noob",       "rar": "exclusive", "ico": "🧱", "power": 65_000},
+    "ex_mushroom_king": {"name": "Mushroom King",    "rar": "exclusive", "ico": "🍄", "power": 275_000},
+    "ex_storm_wolf":    {"name": "Storm Wolf",       "rar": "exclusive", "ico": "🐺", "power": 1_500_000},
+    # Единственный OG Huge эпохи: Huge Cat (Best Friend + Strength V, сила ???)
+    "huge_cat":         {"name": "Huge Cat",         "rar": "huge",      "ico": "🐱", "power": 100, "fixed_enchants": "best_friend,str_5"},
 }
 
-ALL_HUGE_IDS: Tuple[str, ...] = ("huge_cat", "huge_crystal_dog")
-
-# Удерживаем адекватный масштаб чисел (2 -> ~5.4M у обычного Phantom Wolf)
-for _pid, _pm in PETS.items():
-    if _pm["rar"] not in ("huge", "exclusive") and _pm["power"] >= 1_000_000:
-        _pm["power"] = max(55_000, int(_pm["power"] // 20))
+ALL_HUGE_IDS: Tuple[str, ...] = ("huge_cat",)
 
 EGGS: List[Dict[str, Any]] = [
     {"id": "cracked",   "world": "spawn", "cur": "coins", "name": "Cracked Egg",   "ico": "🥚", "biome": "town",    "cost": 300,           "drops": [("cat", 50.0), ("dog", 35.0), ("bunny", 14.997), ("huge_cat", 0.003)]},
@@ -392,12 +417,12 @@ EGGS: List[Dict[str, Any]] = [
     {"id": "spiked",    "world": "spawn", "cur": "coins", "name": "Spiked Egg",    "ico": "🏜", "biome": "desert",  "cost": 95_000_000,    "drops": [("desert_cat", 44.0), ("cobra", 34.0), ("anubis", 17.5), ("sphinx", 4.5)]},
     {"id": "obsidian",  "world": "spawn", "cur": "coins", "name": "Obsidian Egg",  "ico": "🖤", "biome": "volcano", "cost": 180_000_000,   "drops": [("fire_slime", 50.0), ("lava_dog", 34.0), ("obsidian_cat", 16.0)]},
     {"id": "magma",     "world": "spawn", "cur": "coins", "name": "Magma Egg",     "ico": "🌋", "biome": "volcano", "cost": 380_000_000,   "drops": [("magma_fox", 46.0), ("inferno_hound", 36.0), ("phoenix", 16.5), ("hell_dragon", 1.5)]},
-    {"id": "dominus",   "world": "spawn", "cur": "coins", "name": "Dominus Egg",   "ico": "👑", "biome": "dominus", "cost": 1_000_000_000, "drops": [("dom_infernus", 43.0), ("dom_frigidus", 43.0), ("dom_empyreus", 13.0), ("domortuus", 0.99), ("huge_cat", 0.01)]},
+    {"id": "dominus",   "world": "spawn", "cur": "coins", "name": "Dominus Egg",   "ico": "👑", "biome": "dominus", "cost": 1_000_000_000, "drops": [("dom_infernus", 43.0), ("dom_frigidus", 43.0), ("dom_empyreus", 13.0), ("domortuus", 0.994), ("huge_cat", 0.006)]},
     {"id": "enchanted_egg", "world": "fantasy", "cur": "fantasy_coins", "name": "Enchanted Egg", "ico": "✨", "biome": "enchanted", "cost": 7_500,     "drops": [("froggy", 46.0), ("cyclops", 31.0), ("enchanted_cat", 17.0), ("peacock", 5.2), ("fairy", 0.8)]},
-    {"id": "relic_egg",     "world": "fantasy", "cur": "fantasy_coins", "name": "Relic Egg",     "ico": "🏛", "biome": "ancient",   "cost": 95_000,    "drops": [("goblin", 46.0), ("crocodile", 31.0), ("dino", 17.0), ("king_cobra", 5.2), ("ancient_sphinx", 0.8)]},
-    {"id": "samurai_egg",   "world": "fantasy", "cur": "fantasy_coins", "name": "Samurai Egg",   "ico": "⛩", "biome": "samurai",   "cost": 235_000,   "drops": [("panda", 46.0), ("axolotl", 31.0), ("white_tiger", 17.0), ("samurai_bull", 5.2), ("samurai_dragon", 0.8)]},
-    {"id": "rainbow_egg",   "world": "fantasy", "cur": "fantasy_coins", "name": "Rainbow Egg",   "ico": "🌈", "biome": "candy",     "cost": 1_000_000, "drops": [("cc_lamb", 47.0), ("rainbow_fish", 31.0), ("cupcake", 16.5), ("unicorn", 4.8), ("rainbow_dragon", 0.7)]},
-    {"id": "haunted_egg",   "world": "fantasy", "cur": "fantasy_coins", "name": "Haunted Egg",   "ico": "👻", "biome": "haunted",   "cost": 3_500_000, "drops": [("skele", 54.0), ("ghost", 22.0), ("reaper", 21.0), ("willow_wisp", 2.2), ("shadow_griffin", 0.55), ("agony", 0.19), ("phantom_wolf", 0.06)]},
+    {"id": "relic_egg",     "world": "fantasy", "cur": "fantasy_coins", "name": "Relic Egg",     "ico": "🏛", "biome": "ancient",   "cost": 45_000,    "drops": [("goblin", 46.0), ("crocodile", 31.0), ("dino", 17.0), ("king_cobra", 5.2), ("ancient_sphinx", 0.8)]},
+    {"id": "samurai_egg",   "world": "fantasy", "cur": "fantasy_coins", "name": "Samurai Egg",   "ico": "⛩", "biome": "samurai",   "cost": 180_000,   "drops": [("panda", 46.0), ("axolotl", 31.0), ("white_tiger", 17.0), ("samurai_bull", 5.2), ("samurai_dragon", 0.8)]},
+    {"id": "rainbow_egg",   "world": "fantasy", "cur": "fantasy_coins", "name": "Rainbow Egg",   "ico": "🌈", "biome": "candy",     "cost": 850_000,   "drops": [("cc_lamb", 47.0), ("rainbow_fish", 31.0), ("cupcake", 16.5), ("unicorn", 4.8), ("rainbow_dragon", 0.7)]},
+    {"id": "haunted_egg",   "world": "fantasy", "cur": "fantasy_coins", "name": "Haunted Egg",   "ico": "👻", "biome": "haunted",   "cost": 2_800_000, "drops": [("skele", 54.0), ("ghost", 22.0), ("reaper", 21.0), ("willow_wisp", 2.2), ("shadow_griffin", 0.55), ("agony", 0.20), ("phantom_wolf", 0.05)]},
 ]
 
 EGG_MAP: Dict[str, Dict[str, Any]] = {e["id"]: e for e in EGGS}
@@ -457,64 +482,60 @@ DAILY_QUESTS: List[Tuple[str, str, int, str, int, int]] = [
 INITIAL_UPDATE_LOGS: List[Tuple[str, str, str]] = [
     (
         "v1.0",
-        "Релиз: Spawn World",
-        "• Запущен первый мир (9 биомов от Town до Cave + Dominus Gate).\n"
-        "• 17 яиц + Golden версии (x9), Auto-Delete и Pet Collection.\n"
-        "• Машины: Golden, Fusing, Rainbow и Upgrades.\n"
-        "• Magma Chest, AFK-фарм, Rank Rewards и Бусты.",
-    ),
-    (
-        "v2.0",
-        "Fantasy World I-II, Геймпассы, Чары и Трейд",
-        "• Добавлен Fantasy World I и II (5 островов до Haunted Island и 5 новых яиц).\n"
-        "• Enchanting Circle (13 чар, вкл. Glittering, Magnet, Royalty + авторолл).\n"
-        "• 11 Геймпассов за Telegram Stars и Diamonds.\n"
-        "• Живой фарм с HP-барами, Залп x5, Серверный Босс, Квесты, Достижения и P2P-трейд.\n"
-        "• Топы по Монетам, Гемам и Силе команды.",
-    ),
-    (
-        "v2.1",
-        "Ребаланс и скрытые шансы",
-        "• КД 10 секунд на сейфы.\n"
-        "• Скрытые шансы редких питомцев в яйцах (?, ??, ???, ????).\n"
-        "• Пересчёт силы петов без квадриллионов и снижение шансов на Huge.\n"
-        "• Зачистка текстов и приведение Haunted Egg к канону PSX 2021.",
-    ),
-    (
-        "v2.2",
-        "Exclusive Shop 2021, Аддитивная удача и Апдейт-логи",
-        "• Каноничный Exclusive Shop (Doge, Chest Mimic, Dominus Astra, Blobfish, Electric Slime, Galaxy Dragon) за Stars и Diamonds.\n"
-        "• Dominus Egg приведён к канону PSX 2021 (Infernus, Frigidus, Empyreus, Domortuus).\n"
-        "• Аддитивная удача (x1.75 + x2 = x2.75) и живое обновление процентов в таблице яиц.\n"
-        "• Скрытая сила у Exclusive (???) и Huge (????), красные кнопки на закрытые яйца.\n"
-        "• Убраны сезонные ивентовые хуги (оставлены постоянные Huge Cat и Huge Crystal Dog).\n"
-        "• Баланс в золотую середину, добавлены /updatelog и сброс БД для бета-теста.",
+        "Релиз",
+        "• Два мира: Spawn World (9 биомов + Dominus Gate) и Fantasy World (5 островов до Haunted Island).\n"
+        "• 22 яйца + Golden (x9), живой пересчёт шансов от удачи, ?? для Mythical/Huge и Auto-Delete.\n"
+        "• Машины: Golden (3x), Rainbow (7x), Fusing, Upgrades и ручной Enchanting Circle.\n"
+        "• Exclusive Shop (3 волны: Release, Fantasy I и Fantasy II) и 11 геймпассов за Stars и Diamonds.\n"
+        "• Фарм с HP, сундуки-боссы, Серверный Босс, AFK-фарм, квесты, достижения, топы и P2P-трейд.",
     ),
 ]
 
 
 def fmt_egg_chance(pet_id: str, ch: float) -> str:
-    """Скрывает шансы редких петов как в PSX: ?, ??, ???, ????. Остальным показывает живой %."""
+    """
+    Канон PSX 2021:
+      • Mythical и Huge всегда скрыты под `??`.
+      • Остальные усекаются (floor) до десятых/сотых (4.9%, 14.9%, 0.99%),
+        чтобы по таблице нельзя было вычислить скрытый микро-шанс (например, 0.003%).
+    """
     rar = PETS.get(pet_id, {}).get("rar", "basic")
-    if rar == "huge":
-        return "????"
-    if rar == "exclusive":
-        return "???"
-    if rar == "mythical":
+    if rar in ("mythical", "huge"):
         return "??"
-    if rar == "legendary":
-        return "?"
-    return f"{ch:.1f}%".replace(".0%", "%")
+    if ch < 0.01:
+        return "??"
+    if ch < 1.0:
+        val = math.floor(ch * 100.0) / 100.0
+        s = f"{val:.2f}".rstrip("0").rstrip(".")
+        return f"{s}%"
+    val = math.floor(ch * 10.0) / 10.0
+    if abs(val - round(val)) < 1e-9:
+        return f"{int(round(val))}%"
+    return f"{val:.1f}%"
 
 
 def fmt_pet_power_display(pet_id: str, real_power: int) -> str:
-    """Скрывает силу у Exclusive (???) и Huge (????), остальным показывает число."""
+    """
+    Канон PSX 2021:
+      • У Huge сила всегда отображается как `???`.
+      • У Exclusive (2021) и обычных петов показывается реальное число урона.
+    """
     rar = PETS.get(pet_id, {}).get("rar", "basic")
     if rar == "huge":
-        return "????"
-    if rar == "exclusive":
         return "???"
     return fmt_num(real_power)
+
+
+def parse_pet_enchants(raw: Any) -> List[str]:
+    """Разбирает строку энчантов (`coins_5` или `royalty,magnet,charm`) в список валидных ключей."""
+    if not raw:
+        return []
+    out: List[str] = []
+    for part in str(raw).split(","):
+        k = part.strip()
+        if k in ENCHANTS and k not in out:
+            out.append(k)
+    return out
 
 
 def fmt_num(n: float) -> str:

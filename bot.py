@@ -1,4 +1,4 @@
-"""Точка входа PSX Bot v2.2."""
+"""Точка входа PSX Bot v2.3 (Канон 2021: Release + Fantasy I-II)."""
 
 from __future__ import annotations
 
@@ -81,10 +81,10 @@ async def main() -> None:
         BotCommand(command="eggs",      description="Магазин яиц"),
         BotCommand(command="inv",       description="Инвентарь"),
         BotCommand(command="machines",  description="Машины"),
-        BotCommand(command="enchant",   description="Зачарование питомцев"),
+        BotCommand(command="enchant",   description="Enchanting Circle"),
         BotCommand(command="biomes",    description="Миры и биомы"),
         BotCommand(command="top",       description="Топы и ранги"),
-        BotCommand(command="shop",      description="Геймпассы и Exclusive петы"),
+        BotCommand(command="shop",      description="Геймпассы и Exclusive Shop"),
         BotCommand(command="trade",     description="Обмен с игроками"),
         BotCommand(command="quests",    description="Квесты и достижения"),
         BotCommand(command="updatelog", description="История обновлений"),

@@ -1,4 +1,4 @@
-"""Асинхронная SQLite-база (aiosqlite) для PSX Bot v2.2."""
+"""Асинхронная SQLite-база (aiosqlite) для PSX Bot v2.3 (Канон 2021)."""
 
 from __future__ import annotations
 
@@ -19,9 +19,7 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "srv_luck_mult": "1", "srv_luck_until": "0",
     "srv_coins_mult": "1", "srv_coins_until": "0",
     "srv_gems_mult": "1", "srv_gems_until": "0",
-    "srv_shiny_mult": "1", "srv_shiny_until": "0",
     "enchant_cost_gems": "10000",
-    "shiny_base_pct": "1.2",
 }
 
 
@@ -58,7 +56,7 @@ class Database:
                     target_hp_json TEXT DEFAULT '{}',
                     stats_json TEXT DEFAULT '{}',
                     achievements_json TEXT DEFAULT '[]',
-                    magma_hp INTEGER DEFAULT 100000000,
+                    magma_hp INTEGER DEFAULT 200000000,
                     afk_biome TEXT DEFAULT '',
                     afk_started_at INTEGER DEFAULT 0,
                     last_rank_claim INTEGER DEFAULT 0,
@@ -116,7 +114,7 @@ class Database:
                     max_hp INTEGER NOT NULL,
                     cur_hp INTEGER NOT NULL,
                     reward_gems INTEGER DEFAULT 12000,
-                    huge_id TEXT DEFAULT 'huge_crystal_dog',
+                    huge_id TEXT DEFAULT 'huge_cat',
                     active INTEGER DEFAULT 1,
                     expires_at INTEGER DEFAULT 0,
                     created_at INTEGER DEFAULT 0
@@ -187,8 +185,10 @@ class Database:
             for k, v in DEFAULT_SETTINGS.items():
                 await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
 
-            # Выключаем устаревшие ивентовые ключи, если остались от v2.0
-            await conn.execute("DELETE FROM settings WHERE key IN ('stock_huge_active', 'lim_egg_active')")
+            # Убираем устаревшие настройки Shiny и ивентовых яиц
+            await conn.execute(
+                "DELETE FROM settings WHERE key IN ('stock_huge_active', 'lim_egg_active', 'shiny_base_pct', 'srv_shiny_mult', 'srv_shiny_until')"
+            )
 
             await conn.execute(
                 "INSERT OR IGNORE INTO promo_codes (code, rew_kind, rew_val, max_uses, used_count, active) "
@@ -199,18 +199,51 @@ class Database:
                 "VALUES ('FANTASY20', 'diamonds', 8000, 0, 0, 1)"
             )
 
-            base_ts = int(time.time()) - len(INITIAL_UPDATE_LOGS) * 60
-            for idx, (ver, title, body) in enumerate(INITIAL_UPDATE_LOGS):
+            await conn.execute("DELETE FROM update_logs WHERE version IN ('v2.0', 'v2.1', 'v2.2', 'v2.3')")
+            now_ts = int(time.time())
+            for ver, title, body in INITIAL_UPDATE_LOGS:
                 await conn.execute(
-                    "INSERT OR IGNORE INTO update_logs (version, title, body, created_at) VALUES (?, ?, ?, ?)",
-                    (ver, title, body, base_ts + idx * 60),
+                    "INSERT OR REPLACE INTO update_logs (version, title, body, created_at) "
+                    "VALUES (?, ?, ?, COALESCE((SELECT created_at FROM update_logs WHERE version = ?), ?))",
+                    (ver, title, body, ver, now_ts),
                 )
 
             await conn.commit()
         await self.reload_settings()
 
     async def wipe_database(self) -> None:
-        """Полный сброс игровых данных (для бета-теста). Историю обновлений и промокоды сохраняет."""
+        """Полный сброс игровых данных для бета-теста (промокоды сохраняются, логи сбрасываются к v1.0)."""
+        async with aiosqlite.connect(self.path) as conn:
+            for tbl in (
+                "users",
+                "user_pets",
+                "pet_collection",
+                "pet_exists",
+                "user_boosts",
+                "daily_quests_progress",
+                "server_boss",
+                "server_boss_hits",
+                "promo_uses",
+                "update_logs",
+                "admin_logs",
+                "settings",
+            ):
+                await conn.execute(f"DELETE FROM {tbl}")
+            await conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('user_pets', 'server_boss', 'update_logs', 'admin_logs')")
+            await conn.execute("UPDATE promo_codes SET used_count = 0")
+            for k, v in DEFAULT_SETTINGS.items():
+                await conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, v))
+            now_ts = int(time.time())
+            for ver, title, body in INITIAL_UPDATE_LOGS:
+                await conn.execute(
+                    "INSERT OR REPLACE INTO update_logs (version, title, body, created_at) VALUES (?, ?, ?, ?)",
+                    (ver, title, body, now_ts),
+                )
+            await conn.commit()
+        await self.reload_settings()
+
+    async def wipe_database(self) -> None:
+        """Полный сброс игровых данных для бета-теста (update_logs и промокоды сохраняются)."""
         async with aiosqlite.connect(self.path) as conn:
             for tbl in (
                 "users",
@@ -472,6 +505,8 @@ class Database:
             return 0, 0
         now = int(time.time())
         rar = meta["rar"]
+        # В 2021 году Shiny не существовало; Exclusive и Huge всегда Normal (если не админ-редкость)
+        eff_enchant = enchant or str(meta.get("fixed_enchants") or "")
         serial = 0
         async with aiosqlite.connect(self.path) as conn:
             if rar in ("huge", "exclusive"):
@@ -485,8 +520,8 @@ class Database:
                 serial = int(r[0]) if r else 1
             cur = await conn.execute(
                 "INSERT INTO user_pets (user_id, pet_id, tier, is_shiny, is_locked, equipped, enchant, serial_num, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (uid, pet_id, tier, int(is_shiny), 1 if rar in ("huge", "exclusive") else 0, int(equipped), enchant, serial, now),
+                "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                (uid, pet_id, tier, 1 if rar in ("huge", "exclusive") else 0, int(equipped), eff_enchant, serial, now),
             )
             iid = int(cur.lastrowid)
             await conn.execute("INSERT OR IGNORE INTO pet_collection (user_id, entry_key) VALUES (?, ?)", (uid, f"{pet_id}:{tier}"))
@@ -495,9 +530,9 @@ class Database:
             await self.inc_stat_and_quest(uid, "huges", 1)
         return iid, serial
 
-    async def set_pet_enchant(self, uid: int, inst_id: int, enchant_key: str) -> None:
+    async def set_pet_enchant(self, uid: int, inst_id: int, enchant_str: str) -> None:
         async with aiosqlite.connect(self.path) as conn:
-            await conn.execute("UPDATE user_pets SET enchant = ? WHERE id = ? AND user_id = ?", (enchant_key, inst_id, uid))
+            await conn.execute("UPDATE user_pets SET enchant = ? WHERE id = ? AND user_id = ?", (enchant_str, inst_id, uid))
             await conn.commit()
 
     async def delete_pets(self, uid: int, inst_ids: List[int]) -> int:
@@ -617,7 +652,7 @@ class Database:
             )).fetchone()
             return dict(r) if r else None
 
-    async def spawn_server_boss(self, name: str, max_hp: int, reward_gems: int = 12_000, huge_id: str = "huge_crystal_dog", dur_min: int = 30) -> int:
+    async def spawn_server_boss(self, name: str, max_hp: int, reward_gems: int = 12_000, huge_id: str = "huge_cat", dur_min: int = 30) -> int:
         now = int(time.time())
         async with aiosqlite.connect(self.path) as conn:
             await conn.execute("UPDATE server_boss SET active = 0 WHERE active = 1")
