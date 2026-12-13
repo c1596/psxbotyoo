@@ -35,6 +35,45 @@ class Database:
         self.settings: Dict[str, str] = dict(DEFAULT_SETTINGS)
 
     async def init(self) -> None:
+        # Автозащита от повреждённого .db (например, после загрузки через браузер на хостинге)
+        import sqlite3 as _sq3
+        from pathlib import Path as _Path
+
+        _dbf = _Path(self.path)
+        _dbf.parent.mkdir(parents=True, exist_ok=True)
+        if _dbf.exists():
+            _bad_db = False
+            try:
+                _sz = _dbf.stat().st_size
+                if _sz > 0:
+                    with _dbf.open("rb") as _fh:
+                        if _fh.read(16) != b"SQLite format 3\x00":
+                            _bad_db = True
+                if not _bad_db and _sz > 0:
+                    _tc = _sq3.connect(str(_dbf))
+                    try:
+                        _tc.execute("PRAGMA schema_version").fetchone()
+                    finally:
+                        _tc.close()
+            except Exception:
+                _bad_db = True
+            if _bad_db:
+                _quarantine = _dbf.with_name(f"{_dbf.name}.corrupted_{int(time.time())}")
+                try:
+                    _dbf.rename(_quarantine)
+                except Exception:
+                    try:
+                        _dbf.unlink()
+                    except Exception:
+                        pass
+                for _sfx in ("-wal", "-shm"):
+                    _sf = _Path(f"{self.path}{_sfx}")
+                    if _sf.exists():
+                        try:
+                            _sf.unlink()
+                        except Exception:
+                            pass
+
         async with aiosqlite.connect(self.path) as conn:
             await conn.execute("PRAGMA journal_mode=WAL")
             await conn.executescript(
