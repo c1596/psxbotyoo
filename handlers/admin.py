@@ -44,6 +44,7 @@ class AdminFSM(StatesGroup):
     broadcast_all = State()
     announce_online = State()
     edit_setting = State()
+    upload_db = State()
 
 
 async def render_admin_home(target: Union[Message, CallbackQuery], uid: int) -> None:
@@ -337,6 +338,9 @@ async def render_adm_system(target: Union[Message, CallbackQuery], uid: int) -> 
     if uid == config.OWNER_ID:
         rows_btns.append(blk_buttons([
             btn_cb("💾 Скачать БД", "adm:backup", style="success"),
+            btn_cb("📤 Загрузить БД", "adm:upload_db", style="primary"),
+        ]))
+        rows_btns.append(blk_buttons([
             btn_cb("🗑 Сбросить БД (бета)", "adm:wipe_ask", style="danger"),
         ]))
     rows_btns.append(blk_buttons([btn_cb("Назад", "adm:home")]))
@@ -965,3 +969,144 @@ async def fsm_adm_bcall(m: Message, bot: Bot, state: FSMContext) -> None:
             pass
     await db.log_admin(m.from_user.id, f"Рассылка всем ({ok}/{len(uids)})")
     await m.answer(f"Доставлено: {ok}/{len(uids)}")
+def _validate_and_replace_db_sync(src_tmp_path: str, dst_db_path: str) -> tuple:
+    """
+    Проверяет загруженный файл (заголовок SQLite, PRAGMA integrity_check, таблицы)
+    и безопасно заменяет рабочую базу данных без повреждения WAL.
+    Возвращает (users_count, pets_count).
+    """
+    import os as _os
+    import shutil as _shutil
+
+    src_p = Path(src_tmp_path)
+    dst_p = Path(dst_db_path)
+    if not src_p.is_file() or src_p.stat().st_size < 1024:
+        raise ValueError("Файл слишком маленький или не существует.")
+
+    with src_p.open("rb") as fh:
+        if fh.read(16) != b"SQLite format 3\x00":
+            raise ValueError("Это не файл SQLite (отсутствует заголовок SQLite format 3).")
+
+    # Проверяем целостность и наличие обязательных таблиц PSX
+    chk_conn = sqlite3.connect(str(src_p))
+    try:
+        ic = chk_conn.execute("PRAGMA integrity_check").fetchone()
+        if not ic or ic[0] != "ok":
+            raise ValueError(f"База повреждена (integrity_check: {ic}).")
+        tables = {
+            r[0] for r in chk_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if not {"users", "user_pets", "settings"}.issubset(tables):
+            raise ValueError("В файле отсутствуют таблицы PSX (users / user_pets / settings).")
+        u_cnt = int(chk_conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] or 0)
+        p_cnt = int(chk_conn.execute("SELECT COUNT(*) FROM user_pets").fetchone()[0] or 0)
+    finally:
+        chk_conn.close()
+
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    # Сохраняем страховочную копию текущей БД (если она валидна)
+    if dst_p.is_file() and dst_p.stat().st_size >= 1024:
+        try:
+            with dst_p.open("rb") as fh:
+                if fh.read(16) == b"SQLite format 3\x00":
+                    _shutil.copy2(str(dst_p), str(dst_p.with_name(f"{dst_p.stem}_before_upload.db")))
+        except Exception:
+            pass
+
+    # Собираем чистый файл-копию в ту же директорию через sqlite3.backup (без WAL-хвостов)
+    staging_p = dst_p.with_name(f".{dst_p.name}.staging_{int(time.time())}")
+    s_conn = sqlite3.connect(str(src_p))
+    d_conn = sqlite3.connect(str(staging_p))
+    try:
+        s_conn.backup(d_conn)
+    finally:
+        d_conn.close()
+        s_conn.close()
+
+    for sfx in ("-wal", "-shm"):
+        side = Path(f"{dst_db_path}{sfx}")
+        if side.exists():
+            try:
+                side.unlink()
+            except Exception:
+                pass
+
+    _os.replace(str(staging_p), str(dst_p))
+
+    for sfx in ("-wal", "-shm"):
+        side = Path(f"{dst_db_path}{sfx}")
+        if side.exists():
+            try:
+                side.unlink()
+            except Exception:
+                pass
+
+    return u_cnt, p_cnt
+
+
+@router.callback_query(F.data == "adm:upload_db")
+async def cb_adm_upload_db(cb: CallbackQuery, state: FSMContext) -> None:
+    if cb.from_user.id != config.OWNER_ID:
+        await cb.answer("Только для владельца.", show_alert=True)
+        return
+    await state.set_state(AdminFSM.upload_db)
+    await cb.message.answer(
+        "📤 <b>Отправьте файл базы данных (.db)</b> прямо сюда как документ (например, <code>psx_game_v1_1.db</code> или <code>psx_game.db</code>).\n"
+        "Бот проверит целостность и безопасно заменит БД.\n"
+        "Для отмены напишите <code>/cancel</code>.",
+        parse_mode="HTML",
+    )
+    await cb.answer()
+
+
+@router.message(AdminFSM.upload_db)
+async def fsm_adm_upload_db(m: Message, bot: Bot, state: FSMContext) -> None:
+    if m.from_user.id != config.OWNER_ID:
+        await state.clear()
+        return
+
+    if m.text and m.text.strip().lower() in ("/cancel", "отмена", "cancel"):
+        await state.clear()
+        await m.answer("❌ Загрузка БД отменена.")
+        return
+
+    if not m.document:
+        await m.answer("⚠️ Пришлите именно файл-документ <code>.db</code> (или напишите <code>/cancel</code>).", parse_mode="HTML")
+        return
+
+    fname = (m.document.file_name or "").lower()
+    if not fname.endswith((".db", ".sqlite", ".sqlite3")):
+        await m.answer("⚠️ Нужен файл с расширением <code>.db</code> / <code>.sqlite</code>.", parse_mode="HTML")
+        return
+
+    await state.clear()
+    status_msg = await m.answer("⏳ Скачиваю и проверяю базу данных...")
+    tmp_in = Path(tempfile.gettempdir()) / f"psx_tg_upload_{int(time.time())}.db"
+
+    try:
+        await bot.download(m.document, destination=str(tmp_in))
+        u_cnt, p_cnt = await asyncio.to_thread(_validate_and_replace_db_sync, str(tmp_in), config.DB_PATH)
+
+        from handlers.trade import ACTIVE_TRADES
+        ACTIVE_TRADES.clear()
+        reset_runtime_caches()
+
+        await db.init()
+        await db.ensure_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name or "")
+        await db.log_admin(m.from_user.id, f"Загрузил БД через Telegram ({u_cnt} игроков, {p_cnt} петов)")
+
+        await status_msg.edit_text(
+            f"✅ <b>База данных успешно загружена и проверена!</b>\n"
+            f"👥 Игроков: <b>{u_cnt}</b> | 🐾 Питомцев: <b>{p_cnt}</b>\n"
+            f"Настройки и таблицы v1.1 обновлены автоматически.",
+            parse_mode="HTML",
+        )
+        await render_admin_home(m, m.from_user.id)
+    except Exception as exc:
+        await status_msg.edit_text(f"❌ Не удалось загрузить БД: <code>{exc}</code>", parse_mode="HTML")
+    finally:
+        if tmp_in.exists():
+            try:
+                tmp_in.unlink()
+            except Exception:
+                pass
