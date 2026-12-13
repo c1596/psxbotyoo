@@ -1,10 +1,10 @@
-"""Безопасный P2P-трейд между игроками (питомцы + 💎 Diamonds, двойное подтверждение)."""
+"""Безопасный P2P-трейд v2.3 (питомцы + 💎 Diamonds, двойное подтверждение)."""
 
 from __future__ import annotations
 
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Union
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
@@ -14,12 +14,11 @@ from aiogram.types import CallbackQuery, Message
 
 from data_world import PETS, fmt_num, fmt_pet_power_display
 from database import db
-from engine import calc_best_regular_power, calc_pet_power, fmt_pet_name, sync_team_power_cache, touch_player
+from engine import calc_pet_power, calc_top4_stat_avg, fmt_pet_name, sync_team_power_cache, touch_player
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
 
 router = Router()
 
-# tid -> trade state dict
 ACTIVE_TRADES: Dict[str, Dict[str, Any]] = {}
 
 
@@ -60,11 +59,11 @@ async def render_trade_hub(target: Union[Message, CallbackQuery], uid: int) -> N
     btn_rows: List[Dict[str, Any]] = []
     for tid, tr in my_trs[:5]:
         other = tr["n2"] if uid == tr["u1"] else tr["n1"]
-        st = "🟢 Открыт" if tr["accepted"] else "⏳ Ожидает"
+        st = "Открыт" if tr["accepted"] else "Ожидает"
         t_rows.append([rt_bold(f"#{tid}"), other[:16], st])
-        btn_rows.append(blk_buttons([btn_cb(f"🤝 Открыть #{tid} ({other[:12]})", f"tr:room:{tid}", style="primary")]))
+        btn_rows.append(blk_buttons([btn_cb(f"Открыть #{tid} ({other[:12]})", f"tr:room:{tid}", style="primary")]))
     if not t_rows:
-        t_rows.append(["—", "Нет активных сделок", "—"])
+        t_rows.append(["-", "Нет активных сделок", "-"])
 
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold("🤝 Трейд")),
@@ -72,10 +71,10 @@ async def render_trade_hub(target: Union[Message, CallbackQuery], uid: int) -> N
         blk_table(t_rows, headers=["ID", "Партнёр", "Статус"]),
         *btn_rows,
         blk_buttons([
-            btn_cb("➕ Новый трейд (ID / @user)", "tr:new", style="success"),
-            btn_cb("🔄 Обновить", "tr:home"),
+            btn_cb("Новый трейд", "tr:new", style="success"),
+            btn_cb("Обновить", "tr:home"),
         ]),
-        blk_buttons([btn_cb("⛏ К фарму", "farm:home")]),
+        blk_buttons([btn_cb("К фарму", "farm:home")]),
     ]
     await send_rich_screen(target, blocks)
 
@@ -92,12 +91,12 @@ async def render_trade_room(target: Union[Message, CallbackQuery], uid: int, tid
             blk_table([
                 [rt_bold("От кого"), tr["n1"]],
                 [rt_bold("Кому"), tr["n2"]],
-                [rt_bold("Статус"), "⏳ Ждём принятия приглашения"],
+                [rt_bold("Статус"), "Ожидает принятия"],
             ]),
             blk_buttons(
-                [btn_cb("❌ Отменить", f"tr:can:{tid}", style="danger"), btn_cb("🔄 Проверить", f"tr:room:{tid}")]
+                [btn_cb("Отменить", f"tr:can:{tid}", style="danger"), btn_cb("Обновить", f"tr:room:{tid}")]
                 if is_inv else
-                [btn_cb("✅ Принять трейд", f"tr:acc:{tid}", style="success"), btn_cb("❌ Отклонить", f"tr:can:{tid}", style="danger")]
+                [btn_cb("Принять", f"tr:acc:{tid}", style="success"), btn_cb("Отклонить", f"tr:can:{tid}", style="danger")]
             ),
         ]
         await send_rich_screen(target, blocks)
@@ -106,26 +105,26 @@ async def render_trade_room(target: Union[Message, CallbackQuery], uid: int, tid
     s = _side_of(tr, uid)
     off1 = await _format_offer_text(tr["u1"], tr["p1"], tr["g1"])
     off2 = await _format_offer_text(tr["u2"], tr["p2"], tr["g2"])
-    st1 = "✅ ГОТОВ" if tr["ok1"] else "⏳ Выбирает"
-    st2 = "✅ ГОТОВ" if tr["ok2"] else "⏳ Выбирает"
+    st1 = "Готов" if tr["ok1"] else "Выбирает"
+    st2 = "Готов" if tr["ok2"] else "Выбирает"
     my_ok = tr["ok1"] if s == 1 else tr["ok2"]
 
     blocks = [
         blk_paragraph(rt_bold(f"Трейд #{tid}")),
         blk_paragraph(rt_italic("При изменении предложения готовность сбрасывается.")),
         blk_table([
-            [rt_bold(f"🔵 {tr['n1'][:14]}"), off1, st1],
-            [rt_bold(f"🔴 {tr['n2'][:14]}"), off2, st2],
+            [rt_bold(tr["n1"][:14]), off1, st1],
+            [rt_bold(tr["n2"][:14]), off2, st2],
         ], headers=["Игрок", "Предложение", "Статус"]),
         blk_buttons([
-            btn_cb("🐾 Выбрать петов", f"tr:pick:{tid}:0", style="primary"),
-            btn_cb("💎 Указать гемы", f"tr:gems:{tid}"),
+            btn_cb("Выбрать петов", f"tr:pick:{tid}:0", style="primary"),
+            btn_cb("Указать гемы", f"tr:gems:{tid}"),
         ]),
         blk_buttons([
-            btn_cb("↩️ Снять готовность" if my_ok else "✅ ПОДТВЕРДИТЬ ОБМЕН", f"tr:ok:{tid}", style="success" if not my_ok else "primary"),
-            btn_cb("🔄 Обновить", f"tr:room:{tid}"),
+            btn_cb("Снять готовность" if my_ok else "Подтвердить обмен", f"tr:ok:{tid}", style="success" if not my_ok else "primary"),
+            btn_cb("Обновить", f"tr:room:{tid}"),
         ]),
-        blk_buttons([btn_cb("❌ Отменить трейд", f"tr:can:{tid}", style="danger")]),
+        blk_buttons([btn_cb("Отменить трейд", f"tr:can:{tid}", style="danger")]),
     ]
     await send_rich_screen(target, blocks)
 
@@ -138,9 +137,9 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
         return
     chosen: List[int] = tr["p1"] if s == 1 else tr["p2"]
     all_pets = await db.get_pets(uid)
-    best_reg = calc_best_regular_power(all_pets)
+    top4_avg = calc_top4_stat_avg(all_pets)
     avail = [p for p in all_pets if int(p["equipped"]) == 0 and int(p["is_locked"]) == 0]
-    avail.sort(key=lambda p: calc_pet_power(p, best_reg), reverse=True)
+    avail.sort(key=lambda p: calc_pet_power(p, top4_avg), reverse=True)
 
     per = 7
     tp = max(1, (len(avail) + per - 1) // per)
@@ -153,17 +152,17 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
     for p in chunk:
         iid = int(p["id"])
         is_sel = iid in chosen
-        pw = calc_pet_power(p, best_reg)
+        pw = calc_pet_power(p, top4_avg)
         t_rows.append([rt_bold(f"{'☑️ ' if is_sel else '⬜ '}{fmt_pet_name(p)}"), (fmt_pet_power_display(p["pet_id"], pw), "right")])
-        pm = PETS.get(p["pet_id"], {"ico": "🐾", "name": p["pet_id"]})
-        buf.append(btn_cb(f"{'☑️' if is_sel else '➕'} {pm['ico']}{pm['name'][:9]}", f"tr:tp:{tid}:{iid}:{page}", style="success" if is_sel else None))
+        pm = PETS.get(p["pet_id"], {"name": p["pet_id"]})
+        buf.append(btn_cb(f"{'☑️' if is_sel else '+'} {pm['name'][:10]}", f"tr:tp:{tid}:{iid}:{page}", style="success" if is_sel else None))
         if len(buf) == 3:
             btn_rows.append(blk_buttons(buf))
             buf = []
     if buf:
         btn_rows.append(blk_buttons(buf))
     if not t_rows:
-        t_rows.append(["Нет свободных петов (снимите с команды / 🔒)", "—"])
+        t_rows.append(["Нет свободных петов", "-"])
 
     nav: List[Dict[str, Any]] = []
     if page > 0:
@@ -173,11 +172,11 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
         nav.append(btn_cb("➡️", f"tr:pick:{tid}:{page + 1}"))
 
     await send_rich_screen(target, [
-        blk_paragraph(rt_bold(f"🐾 ВЫБОР ПЕТОВ В ТРЕЙД #{tid} (выбрано: {len(chosen)}/6)")),
+        blk_paragraph(rt_bold(f"Петы в трейд #{tid} ({len(chosen)}/6)")),
         blk_table(t_rows, headers=["Питомец", "Сила"]),
         *btn_rows,
         blk_buttons(nav),
-        blk_buttons([btn_cb("🔙 Вернуться в комнату обмена", f"tr:room:{tid}", style="primary")]),
+        blk_buttons([btn_cb("Назад в трейд", f"tr:room:{tid}", style="primary")]),
     ])
 
 
@@ -201,7 +200,7 @@ async def cb_tr_home(cb: CallbackQuery) -> None:
 async def cb_tr_new(cb: CallbackQuery, state: FSMContext) -> None:
     touch_player(cb.from_user.id)
     await state.set_state(TradeFSM.enter_target)
-    await cb.message.answer("🤝 Введите <code>user_id</code> или <code>@username</code> игрока, с которым хотите обменяться:", parse_mode="HTML")
+    await cb.message.answer("Введите user_id или @username игрока:")
     await cb.answer()
 
 
@@ -212,11 +211,11 @@ async def fsm_tr_target(m: Message, bot: Bot, state: FSMContext) -> None:
     touch_player(uid)
     opp = await db.find_user(m.text or "")
     if not opp:
-        await m.answer("❌ Игрок не найден в боте! Пусть сначала нажмёт /start.")
+        await m.answer("Игрок не найден.")
         return
     ouid = int(opp["user_id"])
     if ouid == uid:
-        await m.answer("❌ Нельзя торговать с самим собой!")
+        await m.answer("Нельзя торговать с самим собой.")
         return
     me = await db.get_user(uid)
     _cleanup_old_trades()
@@ -229,11 +228,7 @@ async def fsm_tr_target(m: Message, bot: Bot, state: FSMContext) -> None:
     }
     ACTIVE_TRADES[tid] = tr
     try:
-        await bot.send_message(
-            ouid,
-            f"Трейд #{tid} от <b>{tr['n1']}</b>. Откройте /trade чтобы принять.",
-            parse_mode="HTML",
-        )
+        await bot.send_message(ouid, f"Трейд #{tid} от <b>{tr['n1']}</b>. Откройте /trade чтобы принять.", parse_mode="HTML")
     except Exception:
         pass
     await render_trade_room(m, uid, tid)
@@ -257,11 +252,11 @@ async def cb_tr_acc(cb: CallbackQuery, bot: Bot) -> None:
     tr["accepted"] = True
     tr["ts"] = time.time()
     try:
-        await bot.send_message(tr["u1"], f"✅ <b>{tr['n2']}</b> принял трейд #{tid}! Нажмите «🔄 Обновить» в комнате обмена.", parse_mode="HTML")
+        await bot.send_message(tr["u1"], f"<b>{tr['n2']}</b> принял трейд #{tid}. Нажмите «Обновить».", parse_mode="HTML")
     except Exception:
         pass
     await render_trade_room(cb, cb.from_user.id, tid)
-    await cb.answer("🤝 Трейд открыт!")
+    await cb.answer("Трейд открыт")
 
 
 @router.callback_query(F.data.startswith("tr:pick:"))
@@ -287,14 +282,14 @@ async def cb_tr_tp(cb: CallbackQuery) -> None:
         lst.remove(iid)
     else:
         if len(lst) >= 6:
-            await cb.answer("Максимум 6 питомцев в одном обмене!", show_alert=True)
+            await cb.answer("Максимум 6 питомцев.", show_alert=True)
             return
         lst.append(iid)
     tr["ok1"] = False
     tr["ok2"] = False
     tr["ts"] = time.time()
     await render_trade_pet_picker(cb, cb.from_user.id, tid, int(p_s))
-    await cb.answer("Предложение обновлено!")
+    await cb.answer("Обновлено")
 
 
 @router.callback_query(F.data.startswith("tr:gems:"))
@@ -308,7 +303,7 @@ async def cb_tr_gems(cb: CallbackQuery, state: FSMContext) -> None:
     u = await db.get_user(cb.from_user.id)
     await state.set_state(TradeFSM.enter_gems)
     await state.update_data(tid=tid)
-    await cb.message.answer(f"💎 Сколько Diamonds добавить в трейд #{tid}? (Ваш баланс: {fmt_num(u['diamonds'])}💎; введите 0 чтобы убрать):")
+    await cb.message.answer(f"Сколько Diamonds добавить в трейд #{tid}? (есть {fmt_num(u['diamonds'])}💎, 0 чтобы убрать):")
     await cb.answer()
 
 
@@ -326,11 +321,11 @@ async def fsm_tr_gems(m: Message, state: FSMContext) -> None:
     try:
         amt = max(0, int((m.text or "").replace(" ", "").strip()))
     except ValueError:
-        await m.answer("❌ Введите целое число.")
+        await m.answer("Введите целое число.")
         return
     u = await db.get_user(uid)
     if amt > int(u["diamonds"]):
-        await m.answer(f"❌ У вас только {fmt_num(u['diamonds'])} 💎!")
+        await m.answer(f"У вас только {fmt_num(u['diamonds'])} 💎.")
         return
     if s == 1:
         tr["g1"] = amt
@@ -350,7 +345,7 @@ async def cb_tr_ok(cb: CallbackQuery, bot: Bot) -> None:
     uid = cb.from_user.id
     s = _side_of(tr, uid) if tr else 0
     if not tr or s == 0:
-        await cb.answer("Трейд уже завершён или отменён.")
+        await cb.answer("Трейд уже закрыт.")
         return
     if s == 1:
         tr["ok1"] = not tr["ok1"]
@@ -365,7 +360,7 @@ async def cb_tr_ok(cb: CallbackQuery, bot: Bot) -> None:
             await sync_team_power_cache(tr["u2"])
         other = tr["u2"] if s == 1 else tr["u1"]
         try:
-            await bot.send_message(other, f"🤝 <b>Трейд #{tid}:</b> {msg}", parse_mode="HTML")
+            await bot.send_message(other, f"Трейд #{tid}: {msg}", parse_mode="HTML")
         except Exception:
             pass
         await cb.answer(msg, show_alert=True)
@@ -376,11 +371,11 @@ async def cb_tr_ok(cb: CallbackQuery, bot: Bot) -> None:
     my_name = tr["n1"] if s == 1 else tr["n2"]
     if (s == 1 and tr["ok1"]) or (s == 2 and tr["ok2"]):
         try:
-            await bot.send_message(other, f"✅ <b>{my_name}</b> подтвердил обмен в трейде #{tid}! Нажмите «🔄 Обновить».", parse_mode="HTML")
+            await bot.send_message(other, f"<b>{my_name}</b> подтвердил трейд #{tid}. Нажмите «Обновить».", parse_mode="HTML")
         except Exception:
             pass
     await render_trade_room(cb, uid, tid)
-    await cb.answer("Статус готовности обновлён!")
+    await cb.answer("Обновлено")
 
 
 @router.callback_query(F.data.startswith("tr:can:"))
@@ -391,8 +386,8 @@ async def cb_tr_can(cb: CallbackQuery, bot: Bot) -> None:
     if tr:
         other = tr["u2"] if cb.from_user.id == tr["u1"] else tr["u1"]
         try:
-            await bot.send_message(other, f"❌ Трейд #{tid} был отменён.", parse_mode="HTML")
+            await bot.send_message(other, f"Трейд #{tid} отменён.", parse_mode="HTML")
         except Exception:
             pass
-    await cb.answer("❌ Трейд отменён.")
+    await cb.answer("Трейд отменён")
     await render_trade_hub(cb, cb.from_user.id)

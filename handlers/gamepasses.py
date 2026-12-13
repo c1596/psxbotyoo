@@ -1,4 +1,4 @@
-"""Магазин PSX v2.2: 11 Геймпассов и 6 каноничных Exclusive петов 2021 (за ⭐ Stars и 💎 Diamonds)."""
+"""Магазин PSX v2.3: 11 Геймпассов и 3 волны Exclusive Shop 2021 (9 петов с фиксированным уроном)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
-from data_world import ENCHANTS, EXCLUSIVE_SHOP, GAMEPASSES, PETS, fmt_num
+from data_world import ENCHANTS, EXCLUSIVE_SHOP, GAMEPASSES, PETS, fmt_num, parse_pet_enchants
 from database import db
 from engine import get_player_bonuses, has_gp, parse_json_list, sync_team_power_cache, touch_player
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
@@ -61,7 +61,7 @@ async def render_gamepasses_shop(target: Union[Message, CallbackQuery], uid: int
         blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])} | Оплата за ⭐ Stars или 💎"),
         blk_buttons([
             btn_cb("🎫 Геймпассы", "shop:tab:gp:0", style="primary"),
-            btn_cb("🩷 Exclusive Петы (6)", "shop:tab:ex:0"),
+            btn_cb(f"🩷 Exclusive Shop ({len(EX_KEYS)})", "shop:tab:ex:0"),
         ]),
         blk_table(t_rows, headers=["Геймпасс", "Цена (⭐ / 💎)"]),
         *btn_rows,
@@ -107,56 +107,69 @@ async def render_gamepass_detail(target: Union[Message, CallbackQuery], uid: int
     await send_rich_screen(target, blocks)
 
 
-# -------------------- 🩷 EXCLUSIVE SHOP (RELEASE + FANTASY 2021) --------------------
-
-async def render_exclusive_shop(target: Union[Message, CallbackQuery], uid: int) -> None:
+async def render_exclusive_shop(target: Union[Message, CallbackQuery], uid: int, page: int = 0) -> None:
     u = await db.get_user(uid)
+    per = 6
+    tp = max(1, (len(EX_KEYS) + per - 1) // per)
+    page = max(0, min(page, tp - 1))
+    chunk = EX_KEYS[page * per : (page + 1) * per]
+
     t_rows = []
     btn_rows: List[Dict[str, Any]] = []
     buf: List[Dict[str, Any]] = []
 
-    for ex_id in EX_KEYS:
+    for ex_id in chunk:
         m = EXCLUSIVE_SHOP[ex_id]
+        pw_s = fmt_num(PETS[ex_id]["power"])
         t_rows.append([
-            rt_bold(f"🩷 {m['name']}"),
-            m["update"],
+            rt_bold(f"🩷 {m['name']} ({pw_s})"),
+            m["wave"],
             f"⭐ {m['stars']} / 💎 {fmt_num(m['gems'])}",
         ])
-        buf.append(btn_cb(f"{m['ico']} {m['name']}", f"ex:v:{ex_id}", style="primary"))
+        buf.append(btn_cb(f"{m['ico']} {m['name']}", f"ex:v:{ex_id}:{page}", style="primary"))
         if len(buf) == 2:
             btn_rows.append(blk_buttons(buf))
             buf = []
     if buf:
         btn_rows.append(blk_buttons(buf))
 
+    nav: List[Dict[str, Any]] = []
+    if page > 0:
+        nav.append(btn_cb("⬅️", f"shop:tab:ex:{page - 1}"))
+    nav.append(btn_cb(f"{page + 1}/{tp}", "noop"))
+    if page < tp - 1:
+        nav.append(btn_cb("➡️", f"shop:tab:ex:{page + 1}"))
+
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold("🛒 Магазин | Exclusive Shop (2021)")),
-        blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])} | Сила всех Exclusive: ??? (Companion)"),
+        blk_paragraph(rt_bold("🛒 Exclusive Shop 2021 (Волны 1-3)")),
+        blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])} | Фикс. урон и чары (без машин/переролла)"),
         blk_buttons([
             btn_cb("🎫 Геймпассы", "shop:tab:gp:0"),
-            btn_cb("🩷 Exclusive Петы (6)", "shop:tab:ex:0", style="danger"),
+            btn_cb(f"🩷 Exclusive Shop ({len(EX_KEYS)})", "shop:tab:ex:0", style="danger"),
         ]),
-        blk_table(t_rows, headers=["Питомец", "Обнова", "Цена (⭐ / 💎)"]),
+        blk_table(t_rows, headers=["Питомец (Сила)", "Волна", "Цена (⭐ / 💎)"]),
         *btn_rows,
+        blk_buttons(nav),
         blk_buttons([btn_cb("К фарму", "farm:home"), btn_cb("Инвентарь", "inv:f:huge:0")]),
     ]
     await send_rich_screen(target, blocks)
 
 
-async def render_exclusive_detail(target: Union[Message, CallbackQuery], uid: int, ex_id: str) -> None:
+async def render_exclusive_detail(target: Union[Message, CallbackQuery], uid: int, ex_id: str, back_page: int = 0) -> None:
     m = EXCLUSIVE_SHOP.get(ex_id)
-    if not m:
-        await render_exclusive_shop(target, uid)
+    if not m or ex_id not in PETS:
+        await render_exclusive_shop(target, uid, back_page)
         return
     u = await db.get_user(uid)
-    em = ENCHANTS.get(m["enchant"])
-    ench_s = f"{em['ico']} {em['name']} ({em['desc']})" if em else "-"
+    eks = parse_pet_enchants(m["enchants"])
+    ench_s = ", ".join(f"{ENCHANTS[k]['ico']} {ENCHANTS[k]['name']}" for k in eks) if eks else "-"
     ex_cnt = await db.get_exist_count(ex_id, "normal")
+    base_pw = fmt_num(PETS[ex_id]["power"])
 
     rows = [
-        [rt_bold("Питомец"), f"🩷 {m['ico']} {m['name']} ({m['update']})"],
-        [rt_bold("Сила"), "??? (Companion)"],
-        [rt_bold("Энчант"), ench_s],
+        [rt_bold("Питомец"), f"🩷 {m['ico']} {m['name']} ({m['wave']})"],
+        [rt_bold("Фикс. сила"), f"{base_pw} (без скейлинга, 2021)"],
+        [rt_bold("Родные чары"), ench_s],
         [rt_bold("Exist"), f"{ex_cnt:,}"],
         [rt_bold("Stars"), f"⭐ {m['stars']} Telegram Stars"],
         [rt_bold("Diamonds"), f"💎 {fmt_num(m['gems'])} (есть {fmt_num(u['diamonds'])})"],
@@ -166,14 +179,12 @@ async def render_exclusive_detail(target: Union[Message, CallbackQuery], uid: in
         blk_table(rows),
         blk_buttons([
             btn_cb(f"⭐ Купить ({m['stars']})", f"ex:buys:{ex_id}", style="danger"),
-            btn_cb(f"💎 Купить ({fmt_num(m['gems'])})", f"ex:buyg:{ex_id}", style="success"),
+            btn_cb(f"💎 Купить ({fmt_num(m['gems'])})", f"ex:buyg:{ex_id}:{back_page}", style="success"),
         ]),
-        blk_buttons([btn_cb("Назад", "shop:tab:ex:0")]),
+        blk_buttons([btn_cb("Назад", f"shop:tab:ex:{back_page}")]),
     ]
     await send_rich_screen(target, blocks)
 
-
-# -------------------- ОБРАБОТЧИКИ МАГАЗИНА И ОПЛАТЫ STARS --------------------
 
 @router.message(F.text.in_({"🛒 Магазин", "🎫 Геймпассы"}))
 @router.message(Command("shop", "gamepasses", "gp", "exclusive"))
@@ -182,7 +193,7 @@ async def msg_shop(m: Message, state: FSMContext) -> None:
     touch_player(m.from_user.id)
     await db.ensure_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name or "")
     if "exclusive" in (m.text or "").lower():
-        await render_exclusive_shop(m, m.from_user.id)
+        await render_exclusive_shop(m, m.from_user.id, 0)
     else:
         await render_gamepasses_shop(m, m.from_user.id, 0)
 
@@ -199,7 +210,7 @@ async def cb_shop_tab(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     _, _, tab, p_s = cb.data.split(":")
     if tab == "ex":
-        await render_exclusive_shop(cb, cb.from_user.id)
+        await render_exclusive_shop(cb, cb.from_user.id, int(p_s))
     else:
         await render_gamepasses_shop(cb, cb.from_user.id, int(p_s))
     await cb.answer()
@@ -231,7 +242,8 @@ async def cb_gp_view(cb: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("ex:v:"))
 async def cb_ex_view(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
-    await render_exclusive_detail(cb, cb.from_user.id, cb.data.split(":")[2])
+    parts = cb.data.split(":")
+    await render_exclusive_detail(cb, cb.from_user.id, parts[2], int(parts[3]) if len(parts) > 3 else 0)
     await cb.answer()
 
 
@@ -266,7 +278,9 @@ async def cb_gp_buy_gems(cb: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("ex:buyg:"))
 async def cb_ex_buy_gems(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
-    ex_id = cb.data.split(":")[2]
+    parts = cb.data.split(":")
+    ex_id = parts[2]
+    back_p = int(parts[3]) if len(parts) > 3 else 0
     m = EXCLUSIVE_SHOP.get(ex_id)
     if not m or ex_id not in PETS:
         await cb.answer("Питомец не найден.", show_alert=True)
@@ -284,10 +298,10 @@ async def cb_ex_buy_gems(cb: CallbackQuery) -> None:
         await cb.answer(f"Нужно {fmt_num(cost)} 💎.", show_alert=True)
         return
     await db.add_currency(uid, diamonds=-cost)
-    _, sn = await db.add_pet(uid, ex_id, "normal", enchant=m["enchant"])
+    _, sn = await db.add_pet(uid, ex_id, "normal", enchant=m["enchants"])
     await sync_team_power_cache(uid)
     await cb.answer(f"Куплен {m['name']} #{sn:04d}", show_alert=True)
-    await render_exclusive_detail(cb, uid, ex_id)
+    await render_exclusive_detail(cb, uid, ex_id, back_p)
 
 
 @router.callback_query(F.data.startswith("gp:buys:"))
@@ -334,7 +348,7 @@ async def cb_ex_buy_stars(cb: CallbackQuery, bot: Bot) -> None:
     try:
         await bot.send_invoice(
             chat_id=cb.message.chat.id,
-            title=f"🩷 {m['name']} (Exclusive)",
+            title=f"🩷 {m['name']} ({m['wave']})",
             description=m["desc"],
             payload=f"ex:{ex_id}:{uid}",
             provider_token="",
@@ -367,7 +381,6 @@ async def on_shop_pre_checkout(pcq: PreCheckoutQuery) -> None:
             return
         await pcq.answer(ok=True)
         return
-
     if kind == "ex":
         if key not in EXCLUSIVE_SHOP or key not in PETS:
             await pcq.answer(ok=False, error_message="Питомец не найден.")
@@ -404,13 +417,13 @@ async def on_shop_successful_payment(m: Message) -> None:
         ], force_new=True)
     elif kind == "ex" and key in EXCLUSIVE_SHOP:
         meta = EXCLUSIVE_SHOP[key]
-        _, sn = await db.add_pet(uid, key, "normal", enchant=meta["enchant"])
+        _, sn = await db.add_pet(uid, key, "normal", enchant=meta["enchants"])
         await sync_team_power_cache(uid)
         await db.log_admin(uid, f"Купил Exclusive {meta['name']} за {sp.total_amount} Stars")
         await send_rich_screen(m, [
             blk_paragraph(rt_bold(f"Получен {meta['name']} #{sn:04d}")),
             blk_table([
-                [rt_bold("Сила"), "??? (Companion)"],
+                [rt_bold("Фикс. сила"), fmt_num(PETS[key]["power"])],
                 [rt_bold("Описание"), meta["desc"]],
                 [rt_bold("Оплачено"), f"⭐ {sp.total_amount}"],
             ]),

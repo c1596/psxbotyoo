@@ -1,4 +1,4 @@
-"""Главное меню, фарм, боссы, миры, топы, квесты, достижения, /updatelog и профиль (v2.2)."""
+"""Главное меню, фарм, боссы, миры, топы, квесты, достижения, /updatelog и профиль (v2.3)."""
 
 from __future__ import annotations
 
@@ -91,8 +91,6 @@ async def _server_banner_blocks() -> List[Dict[str, Any]]:
         tags.append(f"Coins x{srv['coins']:g} ({fmt_left(srv['coins_left'])})")
     if srv["gems"] > 1.0:
         tags.append(f"Gems x{srv['gems']:g} ({fmt_left(srv['gems_left'])})")
-    if srv["shiny"] > 1.0:
-        tags.append(f"Shiny x{srv['shiny']:g} ({fmt_left(srv['shiny_left'])})")
     sboss = await db.get_active_server_boss()
     if sboss:
         pct = round((int(sboss["cur_hp"]) / max(1, int(sboss["max_hp"]))) * 100, 1)
@@ -146,7 +144,7 @@ async def cmd_start(m: Message, state: FSMContext) -> None:
     await send_rich_screen(m, blocks, reply_kb=main_reply_kb(is_adm), force_new=True)
 
 
-# -------------------- 📰 ИСТОРИЯ ОБНОВЛЕНИЙ (/updatelog) --------------------
+# -------------------- /updatelog --------------------
 
 async def render_update_logs_list(target: Union[Message, CallbackQuery]) -> None:
     logs = await db.list_update_logs()
@@ -210,7 +208,7 @@ async def cb_ulog_view(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
-# -------------------- ⛏ ФАРМ --------------------
+# -------------------- ФАРМ --------------------
 
 async def render_farm_screen(
     target: Union[Message, CallbackQuery],
@@ -396,7 +394,7 @@ async def render_server_boss(target: Union[Message, CallbackQuery], uid: int, la
     now = int(time.time())
     left = max(0, int(boss["expires_at"]) - now)
     top = await db.get_server_boss_top(int(boss["id"]), 5)
-    hname = PETS.get(str(boss["huge_id"]), {}).get("name", "Huge")
+    hname = PETS.get(str(boss["huge_id"]), {}).get("name", "Huge Cat")
 
     t_rows = [
         [rt_bold("HP"), f"{make_hp_bar(boss['cur_hp'], boss['max_hp'], 7)} {fmt_num(boss['cur_hp'])}/{fmt_num(boss['max_hp'])}"],

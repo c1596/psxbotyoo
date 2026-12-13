@@ -1,4 +1,4 @@
-"""Инвентарь v2.2 (скрытая сила ???/???? у Exclusive и Huge, фильтры, чары, коллекция)."""
+"""Инвентарь v2.3 (канон 2021: сила ??? для Huge, фиксированный урон Exclusive, мульти-чары, без Shiny)."""
 
 from __future__ import annotations
 
@@ -17,12 +17,13 @@ from data_world import (
     TIERS,
     fmt_num,
     fmt_pet_power_display,
+    parse_pet_enchants,
 )
 from database import db
 from engine import (
-    calc_best_regular_power,
     calc_pet_power,
     calc_team_power,
+    calc_top4_stat_avg,
     equip_best_team,
     fmt_pet_name,
     get_player_bonuses,
@@ -41,7 +42,7 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
     all_pets = await db.get_pets(uid)
     col_cnt = len(await db.get_collection_entries(uid))
     bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
-    team_pwr, best_reg = calc_team_power(all_pets, bon["dmg_mult"])
+    team_pwr, top4_avg = calc_team_power(all_pets, bon["dmg_mult"])
 
     filtered = list(all_pets)
     if flt == "eq":
@@ -49,9 +50,9 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
     elif flt == "huge":
         filtered = [p for p in filtered if PETS.get(p["pet_id"], {}).get("rar") in ("huge", "exclusive")]
     elif flt == "ench":
-        filtered = [p for p in filtered if str(p.get("enchant") or "") in ENCHANTS]
+        filtered = [p for p in filtered if bool(parse_pet_enchants(p.get("enchant")))]
 
-    filtered.sort(key=lambda p: (int(p["equipped"]), calc_pet_power(p, best_reg)), reverse=True)
+    filtered.sort(key=lambda p: (int(p["equipped"]), calc_pet_power(p, top4_avg)), reverse=True)
     per = 7
     tp = max(1, (len(filtered) + per - 1) // per)
     page = max(0, min(page, tp - 1))
@@ -61,7 +62,7 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
     p_btns: List[Dict[str, Any]] = []
     btn_rows: List[Dict[str, Any]] = []
     for p in chunk:
-        pw = calc_pet_power(p, best_reg)
+        pw = calc_pet_power(p, top4_avg)
         pw_disp = fmt_pet_power_display(p["pet_id"], pw)
         st = "Команда" if int(p["equipped"]) else ("🔒" if int(p["is_locked"]) else "-")
         t_rows.append([rt_bold(fmt_pet_name(p)), (pw_disp, "right"), st])
@@ -86,7 +87,7 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
         blk_buttons([
             btn_cb("Все", "inv:f:all:0", style="primary" if flt == "all" else None),
             btn_cb("Команда", "inv:f:eq:0", style="success" if flt == "eq" else None),
-            btn_cb("Huge/Ex", "inv:f:huge:0", style="danger" if flt == "huge" else None),
+            btn_cb("Ex / Huge", "inv:f:huge:0", style="danger" if flt == "huge" else None),
             btn_cb("Чары", "inv:f:ench:0", style="primary" if flt == "ench" else None),
         ]),
         blk_table(t_rows, headers=["Питомец", "Сила", "Статус"]),
@@ -119,36 +120,37 @@ async def render_pet_detail(
         await render_inventory(target, uid, flt, back_page)
         return
     all_pets = await db.get_pets(uid)
-    best_reg = calc_best_regular_power(all_pets)
-    pw = calc_pet_power(p, best_reg)
+    top4_avg = calc_top4_stat_avg(all_pets)
+    pw = calc_pet_power(p, top4_avg)
     meta = PETS.get(p["pet_id"], {"name": p["pet_id"], "ico": "🐾", "rar": "basic", "power": 1})
     rar = RARITIES[meta["rar"]]
     tier = TIERS[p["tier"]]
-    ek = str(p.get("enchant") or "")
-    em = ENCHANTS.get(ek)
-    ench_txt = f"{em['ico']} {em['name']} ({em['desc']})" if em else "Нет"
+
+    eks = parse_pet_enchants(p.get("enchant"))
+    ench_txt = ", ".join(f"{ENCHANTS[k]['ico']} {ENCHANTS[k]['name']}" for k in eks) if eks else "Нет"
 
     pw_disp = fmt_pet_power_display(p["pet_id"], pw)
     if meta["rar"] == "huge":
-        pw_disp += " (Best Friend)"
-    elif meta["rar"] == "exclusive":
-        pw_disp += " (Companion)"
+        pw_disp += " (Best Friend: 100% топ-4)"
 
     rows = [
         [rt_bold("Питомец"), fmt_pet_name(p)],
-        [rt_bold("Редкость"), f"{rar['ico']} {rar['name']} | {tier['name']}{' | Shiny' if p['is_shiny'] else ''}"],
+        [rt_bold("Редкость"), f"{rar['ico']} {rar['name']} | {tier['name']}"],
         [rt_bold("Сила"), pw_disp],
-        [rt_bold("Энчант"), ench_txt],
+        [rt_bold("Чары"), ench_txt],
         [rt_bold("Статус"), f"{'В команде' if p['equipped'] else 'В инвентаре'} | {'🔒 Замок' if p['is_locked'] else 'Открыт'}"],
     ]
     if meta["rar"] in ("huge", "exclusive"):
         ex = await db.get_exist_count(p["pet_id"], p["tier"])
         rows.append([rt_bold("Exist"), f"{ex:,} (№{int(p['serial_num']):04d})"])
 
+    can_enchant = meta["rar"] not in ("mythical", "exclusive", "huge")
     act_row1 = [
         btn_cb("Снять" if p["equipped"] else "Надеть", f"inv:eq:{inst_id}:{flt}:{back_page}", style="success" if not p["equipped"] else "primary"),
-        btn_cb("Зачаровать", f"mch:ench_p:{inst_id}", style="primary"),
     ]
+    if can_enchant:
+        act_row1.append(btn_cb("Зачаровать", f"mch:ench_p:{inst_id}", style="primary"))
+
     act_row2 = [btn_cb("Снять замок" if p["is_locked"] else "Замок", f"inv:lck:{inst_id}:{flt}:{back_page}")]
     if not p["equipped"] and not p["is_locked"]:
         act_row2.append(btn_cb("Удалить", f"inv:del:{inst_id}:{flt}:{back_page}", style="danger"))
@@ -240,8 +242,7 @@ async def cb_inv_delweak(cb: CallbackQuery) -> None:
         int(p["id"]) for p in all_pets
         if int(p["equipped"]) == 0
         and int(p["is_locked"]) == 0
-        and int(p["is_shiny"]) == 0
-        and str(p.get("enchant") or "") not in ENCHANTS
+        and not parse_pet_enchants(p.get("enchant"))
         and PETS.get(p["pet_id"], {}).get("rar") in ("basic", "rare", "epic")
     ]
     if not to_del:

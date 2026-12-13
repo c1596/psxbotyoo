@@ -1,4 +1,4 @@
-"""5 машин PSX v2.0: Golden (Shop), Upgrades (Forest), Fusing (Beach), Rainbow (Mine) и 🔮 Enchanting Circle (Fantasy)."""
+"""5 машин PSX 2021: Golden (3x, 250-1250💎), Rainbow (7x, 400-2250💎), Fusing (2.5K💎), Upgrades, Enchanting Circle."""
 
 from __future__ import annotations
 
@@ -11,11 +11,22 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from data_world import ENCHANTS, MACHINE_ODDS, PETS, TIERS, UPGRADES_META, fmt_num, fmt_pet_power_display
+from data_world import (
+    ENCHANTS,
+    FUSING_COST_GEMS,
+    GOLDEN_MACHINE_COSTS,
+    MACHINE_ODDS,
+    PETS,
+    RAINBOW_MACHINE_COSTS,
+    UPGRADES_META,
+    fmt_num,
+    fmt_pet_power_display,
+    parse_pet_enchants,
+)
 from database import db
 from engine import (
-    calc_best_regular_power,
     calc_pet_power,
+    calc_top4_stat_avg,
     fmt_pet_name,
     has_gp,
     parse_json_dict,
@@ -39,13 +50,13 @@ async def render_machines_hub(target: Union[Message, CallbackQuery], uid: int) -
 
     blocks = [
         blk_paragraph(rt_bold("🏭 Машины")),
-        blk_paragraph(f"Баланс: {fmt_num(u['diamonds'])} 💎 Diamonds" + (" • 📡 Teleport: все машины открыты!" if tp else "")),
+        blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])}" + (" | Teleport активен" if tp else "")),
         blk_table([
-            [rt_bold("Golden Machine"), "Shop", "Доступна (x2.5)"],
-            [rt_bold("⬆️ Upgrades"), "🌲 Forest", "✅ Доступна" if ("forest" in unlocked or tp) else "🔒 Forest / 📡 TP"],
-            [rt_bold("🧬 Fusing Machine"), "🏖 Beach", "✅ Доступна" + (" (-50%)" if tp else "") if ("beach" in unlocked or tp) else "🔒 Beach / 📡 TP"],
-            [rt_bold("Rainbow Machine"), "Mine", "Доступна (x5.5)" if ("mine" in unlocked or tp) else "🔒 Mine"],
-            [rt_bold("🔮 Enchanting Circle"), "✨ Fantasy", "✅ 14 чар + Авторолл" if (fant_on or tp) else "🔒 Fantasy / 📡 TP"],
+            [rt_bold("Golden Machine"), "Shop", "Доступна (3x, 250-1250💎)"],
+            [rt_bold("Upgrades"), "Forest", "Доступна" if ("forest" in unlocked or tp) else "🔒 Forest"],
+            [rt_bold("Fusing Machine"), "Beach", f"Доступна ({fmt_num(FUSING_COST_GEMS)}💎)" if ("beach" in unlocked or tp) else "🔒 Beach"],
+            [rt_bold("Rainbow Machine"), "Mine", "Доступна (7x, 400-2250💎)" if ("mine" in unlocked or tp) else "🔒 Mine"],
+            [rt_bold("Enchanting Circle"), "Fantasy", "Вручную (10K💎)" if (fant_on or tp) else "🔒 Fantasy"],
         ], headers=["Машина", "Локация", "Статус"]),
         blk_buttons([
             btn_cb("🌟 Golden", "mch:tier:normal", style="primary"),
@@ -60,21 +71,18 @@ async def render_machines_hub(target: Union[Message, CallbackQuery], uid: int) -
     await send_rich_screen(target, blocks)
 
 
-# -------------------- 🌟 GOLDEN & 🌈 RAINBOW --------------------
-
 async def render_tier_machine_picker(target: Union[Message, CallbackQuery], uid: int, from_tier: str) -> None:
     all_pets = await db.get_pets(uid)
     free = [
         p for p in all_pets
-        if p["tier"] == from_tier and int(p["equipped"]) == 0 and int(p["is_locked"]) == 0
+        if p["tier"] == from_tier
+        and int(p["equipped"]) == 0
+        and int(p["is_locked"]) == 0
+        and PETS.get(p["pet_id"], {}).get("rar") not in ("exclusive", "huge")
     ]
     cnt_map = Counter(p["pet_id"] for p in free)
-    title = "Golden Machine" if from_tier == "normal" else "Rainbow Machine"
-    desc = (
-        "1-6 одинаковых копий (13%..100%) -> Golden (x2.5)"
-        if from_tier == "normal"
-        else "1-6 одинаковых Golden копий (13%..100%) -> Rainbow (x5.5)"
-    )
+    title = "Golden Machine (3x)" if from_tier == "normal" else "Rainbow Machine (7x)"
+    desc = "1-6 одинаковых стат-петов (13%..100%). Exclusive и Huge не улучшаются."
 
     t_rows = []
     btn_rows: List[Dict[str, Any]] = []
@@ -84,8 +92,8 @@ async def render_tier_machine_picker(target: Union[Message, CallbackQuery], uid:
         if not m:
             continue
         best_n = min(6, cnt)
-        t_rows.append([rt_bold(f"{m['ico']} {m['name']}"), f"{cnt} шт.", f"до {MACHINE_ODDS[best_n]}%"])
-        buf.append(btn_cb(f"{m['ico']} {m['name'][:11]} ({cnt})", f"mch:pick:{from_tier}:{pid}", style="success" if cnt >= 6 else "primary"))
+        t_rows.append([rt_bold(m["name"]), f"{cnt} шт.", f"до {MACHINE_ODDS[best_n]}%"])
+        buf.append(btn_cb(f"{m['name'][:11]} ({cnt})", f"mch:pick:{from_tier}:{pid}", style="success" if cnt >= 6 else "primary"))
         if len(buf) == 3:
             btn_rows.append(blk_buttons(buf))
             buf = []
@@ -99,7 +107,7 @@ async def render_tier_machine_picker(target: Union[Message, CallbackQuery], uid:
         blk_paragraph(rt_italic(desc)),
         blk_table(t_rows, headers=["Питомец", "Свободно", "Макс. шанс"]),
         *btn_rows,
-        blk_buttons([btn_cb("🔙 К машинам", "mch:home")]),
+        blk_buttons([btn_cb("Назад", "mch:home")]),
     ]
     await send_rich_screen(target, blocks)
 
@@ -111,12 +119,12 @@ async def render_tier_machine_confirm(target: Union[Message, CallbackQuery], uid
         if p["pet_id"] == pet_id and p["tier"] == from_tier and int(p["equipped"]) == 0 and int(p["is_locked"]) == 0
     )
     m = PETS.get(pet_id)
-    if not m or cnt <= 0:
+    if not m or cnt <= 0 or m["rar"] in ("exclusive", "huge"):
         await render_tier_machine_picker(target, uid, from_tier)
         return
-    gem_per = 120 if from_tier == "normal" else 500
+    costs_map = GOLDEN_MACHINE_COSTS if from_tier == "normal" else RAINBOW_MACHINE_COSTS
     t_rows = [
-        [f"{n} копий", f"{MACHINE_ODDS[n]}%", f"{fmt_num(gem_per * n)} 💎"]
+        [f"{n} шт.", f"{MACHINE_ODDS[n]}%", f"{fmt_num(costs_map[n])} 💎"]
         for n in range(1, min(6, cnt) + 1)
     ]
     btns = [
@@ -124,88 +132,83 @@ async def render_tier_machine_confirm(target: Union[Message, CallbackQuery], uid
         for n in range(1, min(6, cnt) + 1)
     ]
     blocks = [
-        blk_paragraph(rt_bold(f"{'🌟 Golden' if from_tier == 'normal' else '🌈 Rainbow'} — {m['ico']} {m['name']} (в наличии: {cnt})")),
+        blk_paragraph(rt_bold(f"{'Golden' if from_tier == 'normal' else 'Rainbow'} | {m['name']} (есть: {cnt})")),
         blk_table(t_rows, headers=["Кол-во", "Шанс", "Цена"]),
         blk_buttons(btns[:3]),
     ]
     if len(btns) > 3:
         blocks.append(blk_buttons(btns[3:]))
-    blocks.append(blk_buttons([btn_cb("🔙 Назад", f"mch:tier:{from_tier}")]))
+    blocks.append(blk_buttons([btn_cb("Назад", f"mch:tier:{from_tier}")]))
     await send_rich_screen(target, blocks)
 
 
-# -------------------- 🧬 FUSING MACHINE --------------------
-
 async def render_fusing_screen(target: Union[Message, CallbackQuery], uid: int) -> None:
-    u = await db.get_user(uid)
-    tp = has_gp(u, "teleport")
     all_pets = await db.get_pets(uid)
     free_cnt = sum(
         1 for p in all_pets
         if int(p["equipped"]) == 0 and int(p["is_locked"]) == 0 and PETS.get(p["pet_id"], {}).get("rar") not in ("huge", "exclusive")
     )
-    c3 = max(100, (250 * 3) // 2) if tp else 250 * 3
-    c6 = max(100, (250 * 6) // 2) if tp else 250 * 6
-    c12 = max(100, (250 * 12) // 2) if tp else 250 * 12
-
+    cost_s = f"{fmt_num(FUSING_COST_GEMS)} 💎"
     blocks = [
-        blk_paragraph(rt_bold("Fusing Machine")),
-        blk_paragraph(f"Сливает самых слабых свободных петов (доступно: {free_cnt} шт.) в 1 более сильного!" + (" 📡 Скидка -50%!" if tp else "")),
+        blk_paragraph(rt_bold("Fusing Machine (Beach)")),
+        blk_paragraph(f"Свободных петов: {free_cnt} шт. Фиксированная цена 2021 года: {cost_s}."),
         blk_table([
-            [rt_bold("3 пета"), "Сила ~x2.5", f"{fmt_num(c3)} 💎"],
-            [rt_bold("6 петов"), "Сила ~x4.0 (40% 🌟 Golden)", f"{fmt_num(c6)} 💎"],
-            [rt_bold("12 петов"), "Сила ~x7.2 (40% 🌟 Golden)", f"{fmt_num(c12)} 💎"],
+            [rt_bold("3 пета"), "Сила ~x2.2", cost_s],
+            [rt_bold("6 петов"), "Сила ~x3.6 (35% Golden)", cost_s],
+            [rt_bold("12 петов"), "Сила ~x6.0 (35% Golden)", cost_s],
         ], headers=["Слияние", "Результат", "Цена"]),
         blk_buttons([
-            btn_cb("🧬 Слить 3", "mch:fgo:3", style="primary"),
-            btn_cb("🧬 Слить 6", "mch:fgo:6", style="success"),
-            btn_cb("🧬 Слить 12", "mch:fgo:12", style="danger"),
+            btn_cb("Слить 3", "mch:fgo:3", style="primary"),
+            btn_cb("Слить 6", "mch:fgo:6", style="success"),
+            btn_cb("Слить 12", "mch:fgo:12", style="danger"),
         ]),
-        blk_buttons([btn_cb("🔙 К машинам", "mch:home")]),
+        blk_buttons([btn_cb("Назад", "mch:home")]),
     ]
     await send_rich_screen(target, blocks)
 
-
-# -------------------- 🔮 ENCHANTING CIRCLE (13 ЧАР + АВТОРОЛЛ ДО [UNIQUE]) --------------------
 
 async def render_enchant_picker(target: Union[Message, CallbackQuery], uid: int, page: int = 0) -> None:
     u = await db.get_user(uid)
     if int(u.get("fantasy_unlocked") or 0) != 1 and not has_gp(u, "teleport"):
         await send_rich_screen(target, [
-            blk_paragraph(rt_bold("🔮 ENCHANTING CIRCLE (✨ Fantasy World)")),
-            blk_paragraph("🔒 Откройте ✨ Fantasy World (в «🗺 Миры и Биомы») или купите 📡 Teleport Gamepass!"),
+            blk_paragraph(rt_bold("Enchanting Circle (Fantasy)")),
+            blk_paragraph("Откройте Fantasy World или купите Teleport."),
             blk_buttons([
-                btn_cb("🗺 Fantasy World", "biomes:world:fantasy", style="danger"),
-                btn_cb("🎫 Геймпассы", "gp:home", style="primary"),
+                btn_cb("Fantasy World", "biomes:world:fantasy", style="danger"),
+                btn_cb("Магазин", "gp:home", style="primary"),
             ]),
-            blk_buttons([btn_cb("🔙 К машинам", "mch:home")]),
+            blk_buttons([btn_cb("Назад", "mch:home")]),
         ])
         return
 
     all_pets = await db.get_pets(uid)
-    best_reg = calc_best_regular_power(all_pets)
-    all_pets.sort(key=lambda p: (int(p["equipped"]), calc_pet_power(p, best_reg)), reverse=True)
+    top4_avg = calc_top4_stat_avg(all_pets)
+    # В 2021 мификов, эксов и хьюгов нельзя перероллить в Enchanting Circle
+    eligible = [p for p in all_pets if PETS.get(p["pet_id"], {}).get("rar") not in ("mythical", "exclusive", "huge")]
+    eligible.sort(key=lambda p: (int(p["equipped"]), calc_pet_power(p, top4_avg)), reverse=True)
     cost = max(1000, db.cfg_int("enchant_cost_gems"))
 
     per = 7
-    tp = max(1, (len(all_pets) + per - 1) // per)
+    tp = max(1, (len(eligible) + per - 1) // per)
     page = max(0, min(page, tp - 1))
-    chunk = all_pets[page * per : (page + 1) * per]
+    chunk = eligible[page * per : (page + 1) * per]
 
     t_rows = []
     btn_buf: List[Dict[str, Any]] = []
     btn_rows: List[Dict[str, Any]] = []
     for p in chunk:
-        ek = str(p.get("enchant") or "")
-        e_lbl = f"{ENCHANTS[ek]['ico']} {ENCHANTS[ek]['name']}" if ek in ENCHANTS else "—"
+        eks = parse_pet_enchants(p.get("enchant"))
+        e_lbl = ", ".join(ENCHANTS[k]["name"] for k in eks) if eks else "-"
         t_rows.append([rt_bold(fmt_pet_name(p)), e_lbl])
-        pm = PETS.get(p["pet_id"], {"ico": "🐾", "name": p["pet_id"]})
-        btn_buf.append(btn_cb(f"{'✅' if p['equipped'] else ''}{pm['ico']} {pm['name'][:10]}", f"mch:ench_p:{p['id']}", style="primary"))
+        pm = PETS.get(p["pet_id"], {"name": p["pet_id"]})
+        btn_buf.append(btn_cb(f"{'• ' if p['equipped'] else ''}{pm['name'][:11]}", f"mch:ench_p:{p['id']}", style="primary"))
         if len(btn_buf) == 3:
             btn_rows.append(blk_buttons(btn_buf))
             btn_buf = []
     if btn_buf:
         btn_rows.append(blk_buttons(btn_buf))
+    if not t_rows:
+        t_rows.append(["Нет подходящих петов", "-"])
 
     nav: List[Dict[str, Any]] = []
     if page > 0:
@@ -216,11 +219,11 @@ async def render_enchant_picker(target: Union[Message, CallbackQuery], uid: int,
 
     blocks = [
         blk_paragraph(rt_bold(f"Enchanting Circle ({fmt_num(u['diamonds'])} 💎 | {fmt_num(cost)}💎/крутка)")),
-        blk_paragraph(rt_italic("Выберите питомца:")),
-        blk_table(t_rows, headers=["Питомец", "Текущий энчант"]),
+        blk_paragraph(rt_italic("Только вручную (1-2 чары). Mythical, Exclusive и Huge не перероллятся (правило 2021).")),
+        blk_table(t_rows, headers=["Питомец", "Чары"]),
         *btn_rows,
         blk_buttons(nav),
-        blk_buttons([btn_cb("📋 Все 14 чар", "mch:elist:0"), btn_cb("🔙 К машинам", "mch:home")]),
+        blk_buttons([btn_cb("Список чар", "mch:elist:0"), btn_cb("Назад", "mch:home")]),
     ]
     await send_rich_screen(target, blocks)
 
@@ -236,57 +239,60 @@ async def render_enchant_pet_screen(
     if not p:
         await render_enchant_picker(target, uid, 0)
         return
+    meta = PETS.get(p["pet_id"], {"rar": "basic"})
+    if meta["rar"] in ("mythical", "exclusive", "huge"):
+        await render_enchant_picker(target, uid, 0)
+        return
+
     all_pets = await db.get_pets(uid)
-    best_reg = calc_best_regular_power(all_pets)
-    pw = calc_pet_power(p, best_reg)
+    top4_avg = calc_top4_stat_avg(all_pets)
+    pw = calc_pet_power(p, top4_avg)
     cost = max(1000, db.cfg_int("enchant_cost_gems"))
-    ek = str(p.get("enchant") or "")
-    em = ENCHANTS.get(ek)
+    eks = parse_pet_enchants(p.get("enchant"))
+    cur_e = ", ".join(f"{ENCHANTS[k]['ico']} {ENCHANTS[k]['name']}" for k in eks) if eks else "Нет"
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold(f"Энчант: {fmt_pet_name(p)}")),
+        blk_paragraph(rt_bold(f"Энчант | {fmt_pet_name(p)}")),
     ]
     if last_log:
         blocks.append(blk_paragraph(rt_italic(last_log)))
     blocks.append(blk_table([
         [rt_bold("Сила"), fmt_pet_power_display(p["pet_id"], pw)],
-        [rt_bold("🔮 Текущий энчант"), f"{em['ico']} {em['name']} — {em['desc']}" if em else "Нет"],
-        [rt_bold("💎 Баланс / Цена"), f"{fmt_num(u['diamonds'])} 💎  •  {fmt_num(cost)} 💎 за крутку"],
-        [rt_bold("✨ [UNIQUE] чары"), "✨ Glittering (1.8%) • 🧲 Magnet (1.4%) • 👑 Royalty (0.8%)"],
+        [rt_bold("Текущие чары"), cur_e],
+        [rt_bold("Баланс / Цена"), f"💎 {fmt_num(u['diamonds'])} | {fmt_num(cost)}💎 за крутку"],
+        [rt_bold("Unique чары"), "Super Teamwork, Glittering, Magnet, Royalty"],
     ]))
     blocks.append(blk_buttons([
-        btn_cb(f"🔮 Крутить ×1 ({fmt_num(cost)}💎)", f"mch:eroll:{inst_id}:0", style="primary"),
-        btn_cb("✨ Авторолл до [UNIQUE]", f"mch:eroll:{inst_id}:1", style="danger"),
+        btn_cb(f"🔮 Зачаровать ({fmt_num(cost)}💎)", f"mch:eroll:{inst_id}", style="primary"),
     ]))
     blocks.append(blk_buttons([
-        btn_cb("📋 Все 14 чар", f"mch:elist:{inst_id}"),
-        btn_cb("🔙 К списку петов", "mch:ench:0"),
+        btn_cb("Список чар", f"mch:elist:{inst_id}"),
+        btn_cb("К списку петов", "mch:ench:0"),
     ]))
     await send_rich_screen(target, blocks)
 
 
 async def render_enchant_list(target: Union[Message, CallbackQuery], back_inst_id: int = 0) -> None:
+    rollable = [m for m in ENCHANTS.values() if m.get("rollable")]
     t_rows = [
-        [rt_bold(f"{m['ico']} {m['name']}"), m["desc"], (f"{m['w']:g}%", "right")]
-        for m in ENCHANTS.values()
+        [rt_bold(f"{m['ico']} {m['name']}"), m["desc"]]
+        for m in rollable
     ]
     back_cb = f"mch:ench_p:{back_inst_id}" if back_inst_id > 0 else "mch:ench:0"
     await send_rich_screen(target, [
-        blk_paragraph(rt_bold("Список энчантов")),
-        blk_table(t_rows, headers=["Энчант", "Эффект", "Шанс"]),
-        blk_buttons([btn_cb("🔙 Назад", back_cb, style="primary")]),
+        blk_paragraph(rt_bold("Список энчантов (2021)")),
+        blk_table(t_rows, headers=["Энчант", "Эффект"]),
+        blk_buttons([btn_cb("Назад", back_cb, style="primary")]),
     ])
 
-
-# -------------------- ⬆️ UPGRADES (FOREST) --------------------
 
 async def render_upgrades_screen(target: Union[Message, CallbackQuery], uid: int) -> None:
     u = await db.get_user(uid)
     if "forest" not in set(parse_json_list(u.get("unlocked_biomes_json"))) and not has_gp(u, "teleport"):
         await send_rich_screen(target, [
-            blk_paragraph(rt_bold("⬆️ UPGRADES (🌲 Forest)")),
-            blk_paragraph("🔒 Сначала откройте биом 🌲 Forest за 10 000 💰 (или купите 📡 Teleport)!"),
-            blk_buttons([btn_cb("🗺 Открыть Forest", "biomes:world:spawn", style="primary"), btn_cb("🔙 К машинам", "mch:home")]),
+            blk_paragraph(rt_bold("Улучшения (Forest)")),
+            blk_paragraph("Откройте Forest (10K 💰) или купите Teleport."),
+            blk_buttons([btn_cb("Открыть Forest", "biomes:world:spawn", style="primary"), btn_cb("Назад", "mch:home")]),
         ])
         return
 
@@ -298,7 +304,7 @@ async def render_upgrades_screen(target: Union[Message, CallbackQuery], uid: int
         lv = up.get(k, 0)
         mx = meta["max"]
         if lv >= mx:
-            cost_s = "✅ MAX"
+            cost_s = "MAX"
         else:
             c = meta["costs"][lv]
             cost_s = f"{fmt_num(c)} 💎"
@@ -315,15 +321,13 @@ async def render_upgrades_screen(target: Union[Message, CallbackQuery], uid: int
         btn_rows.append(blk_buttons(buf))
 
     blocks = [
-        blk_paragraph(rt_bold(f"Улучшения ({fmt_num(u['diamonds'])} 💎)")),
+        blk_paragraph(rt_bold(f"Улучшения (💎 {fmt_num(u['diamonds'])})")),
         blk_table(t_rows, headers=["Улучшение", "Ур.", "Цена"]),
         *btn_rows,
-        blk_buttons([btn_cb("🔙 К машинам", "mch:home")]),
+        blk_buttons([btn_cb("Назад", "mch:home")]),
     ]
     await send_rich_screen(target, blocks)
 
-
-# -------------------- ОБРАБОТЧИКИ --------------------
 
 @router.message(F.text == "🏭 Машины")
 @router.message(Command("machines", "enchant"))
@@ -400,10 +404,9 @@ async def cb_mch_ench_p(cb: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("mch:eroll:"))
 async def cb_mch_eroll(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
-    _, _, iid_s, auto_s = cb.data.split(":")
-    iid = int(iid_s)
-    ok, msg = await roll_pet_enchant(cb.from_user.id, iid, auto_unique=(auto_s == "1"))
-    await cb.answer(msg, show_alert=bool(not ok or auto_s == "1" or "[UNIQUE]" in msg))
+    iid = int(cb.data.split(":")[2])
+    ok, msg = await roll_pet_enchant(cb.from_user.id, iid)
+    await cb.answer(msg, show_alert=not ok)
     await render_enchant_pet_screen(cb, cb.from_user.id, iid, last_log=msg if ok else None)
 
 
@@ -433,15 +436,15 @@ async def cb_mch_ubuy(cb: CallbackQuery) -> None:
     up = parse_json_dict(u.get("upgrades_json"))
     lv = up.get(k, 0)
     if lv >= meta["max"]:
-        await cb.answer("Уже MAX!")
+        await cb.answer("Уже MAX")
         return
     cost = meta["costs"][lv]
     if int(u["diamonds"]) < cost:
-        await cb.answer(f"Нужно {fmt_num(cost)} 💎!", show_alert=True)
+        await cb.answer(f"Нужно {fmt_num(cost)} 💎.", show_alert=True)
         return
     up[k] = lv + 1
     await db.add_currency(uid, diamonds=-cost)
     await db.update_user(uid, upgrades_json=json.dumps(up))
     await sync_team_power_cache(uid)
-    await cb.answer(f"✅ {meta['name']} ➔ Уровень {lv + 1}!", show_alert=True)
+    await cb.answer(f"{meta['name']} -> ур. {lv + 1}", show_alert=True)
     await render_upgrades_screen(cb, uid)

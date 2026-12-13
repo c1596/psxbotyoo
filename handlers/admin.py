@@ -1,4 +1,4 @@
-"""Расширенная Админ-панель PSX v2.2 (Admin Abuse, Игроки, Промо, /updatelog, Бэкап и Сброс БД)."""
+"""Расширенная Админ-панель PSX v2.3 (Канон 2021, Admin Abuse, Игроки, Промо, /updatelog, Бэкап и Сброс БД)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
 import config
-from data_world import ALL_HUGE_IDS, BIOMES, BOOSTS_META, EXCLUSIVE_SHOP, GAMEPASSES, PETS, TIERS, fmt_left, fmt_num
+from data_world import ALL_HUGE_IDS, BIOMES, BOOSTS_META, EXCLUSIVE_SHOP, GAMEPASSES, PETS, fmt_left, fmt_num
 from database import db
 from engine import (
     get_online_uids,
@@ -58,7 +58,7 @@ async def render_admin_home(target: Union[Message, CallbackQuery], uid: int) -> 
             [rt_bold("Онлайн / Визиты"), f"{get_playing_count()} (10м) | {db.cfg_int('visits'):,}"],
             [rt_bold("Игроки / Fantasy"), f"{st['users']} | {st['fantasy_users']} в Fantasy"],
             [rt_bold("Петы / Huge"), f"{st['pets']:,} | {st['huges']:,} Huge"],
-            [rt_bold("Бусты сервера"), f"🍀x{srv['luck']:g} | 💰x{srv['coins']:g} | 💎x{srv['gems']:g} | ✨x{srv['shiny']:g}"],
+            [rt_bold("Бусты сервера"), f"🍀x{srv['luck']:g} | 💰x{srv['coins']:g} | 💎x{srv['gems']:g}"],
             [rt_bold("Серверный Босс"), f"{sboss['name']} ({fmt_num(sboss['cur_hp'])})" if sboss else "Нет"],
             [rt_bold("Техработы"), "Включены" if maint else "Выключены"],
         ]),
@@ -77,8 +77,6 @@ async def render_admin_home(target: Union[Message, CallbackQuery], uid: int) -> 
     await send_rich_screen(target, blocks)
 
 
-# -------------------- ADMIN ABUSE --------------------
-
 async def render_adm_abuse(target: Union[Message, CallbackQuery]) -> None:
     srv = get_server_boosts()
     dur = max(5, db.cfg_int("abuse_dur_min"))
@@ -88,7 +86,7 @@ async def render_adm_abuse(target: Union[Message, CallbackQuery]) -> None:
     blocks = [
         blk_paragraph(rt_bold(f"Admin Abuse (онлайн: {onl} | {dur}м)")),
         blk_table([
-            [rt_bold("Luck / Shiny"), f"+{srv['luck'] - 1.0:g} ({fmt_left(srv['luck_left'])}) | x{srv['shiny']:g} ({fmt_left(srv['shiny_left'])})"],
+            [rt_bold("Luck"), f"+{srv['luck'] - 1.0:g} ({fmt_left(srv['luck_left'])})"],
             [rt_bold("Coins / Gems"), f"x{srv['coins']:g} ({fmt_left(srv['coins_left'])}) | x{srv['gems']:g} ({fmt_left(srv['gems_left'])})"],
             [rt_bold("Босс"), f"{sboss['name']} ({fmt_num(sboss['cur_hp'])})" if sboss else "Нет"],
         ]),
@@ -99,33 +97,30 @@ async def render_adm_abuse(target: Union[Message, CallbackQuery]) -> None:
         blk_buttons([
             btn_cb("Luck +2", "adm:sb:luck:3", style="success"),
             btn_cb("Luck +4", "adm:sb:luck:5", style="danger"),
-            btn_cb("Shiny x5", "adm:sb:shiny:5", style="primary"),
+            btn_cb("Coins x3", "adm:sb:coins:3", style="primary"),
         ]),
         blk_buttons([
-            btn_cb("Coins x3", "adm:sb:coins:3", style="success"),
             btn_cb("Gems x3", "adm:sb:gems:3", style="primary"),
             btn_cb("Комбо x3", "adm:sb:all:3", style="danger"),
+            btn_cb("Сброс бустов", "adm:sb:clear:0"),
         ]),
         blk_buttons([
             btn_cb("+15K💎 онлайн", "adm:odrop:gems:15000", style="primary"),
             btn_cb("+2 буста онлайн", "adm:odrop:boosts:2", style="success"),
-            btn_cb("Huge 1 счастл.", "adm:odrop:huge1:1", style="danger"),
+            btn_cb("Huge Cat 1 счастл.", "adm:odrop:huge1:1", style="danger"),
         ]),
         blk_buttons([
-            btn_cb("Босс 50M HP", "adm:sboss:spawn", style="danger"),
-            btn_cb("Босс 2.5B HP", "adm:sboss:ancient", style="danger"),
-            btn_cb("Босс 50B HP", "adm:sboss:haunted", style="danger"),
+            btn_cb("Босс 25M HP", "adm:sboss:spawn", style="danger"),
+            btn_cb("Босс 500M HP", "adm:sboss:ancient", style="danger"),
+            btn_cb("Босс 5B HP", "adm:sboss:haunted", style="danger"),
         ]),
         blk_buttons([
             btn_cb("Анонс онлайну", "adm:oann", style="primary"),
-            btn_cb("Сброс бустов", "adm:sb:clear:0"),
             btn_cb("Назад", "adm:home"),
         ]),
     ]
     await send_rich_screen(target, blocks)
 
-
-# -------------------- ИГРОКИ --------------------
 
 async def render_adm_users_list(target: Union[Message, CallbackQuery], page: int = 0) -> None:
     per = 7
@@ -212,20 +207,20 @@ async def render_adm_user_card(target: Union[Message, CallbackQuery], tuid: int,
 async def render_adm_user_pets_menu(target: Union[Message, CallbackQuery], tuid: int) -> None:
     blocks = [
         blk_paragraph(rt_bold(f"Выдача питомца игроку {tuid}")),
-        blk_paragraph(rt_italic("Только актуальные постоянные Huge, Exclusive Shop 2021 и топ-мифики:")),
+        blk_paragraph(rt_italic("Канон 2021 (Update 0-2): OG Huge Cat, 3 волны Exclusive Shop и топ стат-петы.")),
         blk_buttons([
-            btn_cb("Huge Cat", f"adm:upet:{tuid}:huge_cat:normal:0", style="danger"),
-            btn_cb("Huge Crystal Dog", f"adm:upet:{tuid}:huge_crystal_dog:normal:0", style="primary"),
-            btn_cb("RB Huge Cat", f"adm:upet:{tuid}:huge_cat:rainbow:0", style="danger"),
+            btn_cb("Huge Cat", f"adm:upet:{tuid}:huge_cat:normal", style="danger"),
+            btn_cb("Storm Wolf (1.5M)", f"adm:upet:{tuid}:ex_storm_wolf:normal", style="primary"),
         ]),
         blk_buttons([
-            btn_cb("Dominus Astra", f"adm:upet:{tuid}:ex_dominus_astra:normal:0", style="primary"),
-            btn_cb("Galaxy Dragon", f"adm:upet:{tuid}:ex_galaxy_dragon:normal:0", style="primary"),
-            btn_cb("Chest Mimic", f"adm:upet:{tuid}:ex_chest_mimic:normal:0", style="success"),
+            btn_cb("Dominus Astra", f"adm:upet:{tuid}:ex_dominus_astra:normal", style="primary"),
+            btn_cb("Galaxy Dragon", f"adm:upet:{tuid}:ex_galaxy_dragon:normal", style="primary"),
+            btn_cb("Mushroom King", f"adm:upet:{tuid}:ex_mushroom_king:normal", style="success"),
         ]),
         blk_buttons([
-            btn_cb("RB Domortuus", f"adm:upet:{tuid}:domortuus:rainbow:0", style="success"),
-            btn_cb("RB Phantom Wolf", f"adm:upet:{tuid}:phantom_wolf:rainbow:0", style="primary"),
+            btn_cb("RB Domortuus", f"adm:upet:{tuid}:domortuus:rainbow", style="success"),
+            btn_cb("RB Samurai Drag", f"adm:upet:{tuid}:samurai_dragon:rainbow", style="primary"),
+            btn_cb("RB Phantom Wolf", f"adm:upet:{tuid}:phantom_wolf:rainbow", style="danger"),
         ]),
         blk_buttons([btn_cb("Назад", f"adm:u:{tuid}")]),
     ]
@@ -252,8 +247,6 @@ async def render_adm_user_gp_menu(target: Union[Message, CallbackQuery], tuid: i
         blk_buttons([btn_cb("Выдать все 11", f"adm:ugpall:{tuid}", style="danger"), btn_cb("Назад", f"adm:u:{tuid}")]),
     ])
 
-
-# -------------------- ПРОМОКОДЫ И СИСТЕМА (В Т.Ч. СБРОС БД И /updatelog) --------------------
 
 async def render_adm_promos(target: Union[Message, CallbackQuery]) -> None:
     promos = await db.list_promos()
@@ -293,9 +286,6 @@ async def render_adm_system(target: Union[Message, CallbackQuery], uid: int) -> 
         ]),
         blk_buttons([
             btn_cb(f"Цена чар ({fmt_num(db.cfg_int('enchant_cost_gems'))}💎)", "adm:set:enchant_cost_gems"),
-            btn_cb(f"Shiny ({db.cfg_str('shiny_base_pct')}%)", "adm:set:shiny_base_pct"),
-        ]),
-        blk_buttons([
             btn_cb("📰 + Апдейт-лог", "adm:ulog_new", style="primary"),
         ]),
     ]
@@ -312,8 +302,6 @@ async def render_adm_system(target: Union[Message, CallbackQuery], uid: int) -> 
         *rows_btns,
     ])
 
-
-# -------------------- ОБРАБОТЧИКИ --------------------
 
 @router.message(F.text == "⚙️ Админка")
 @router.message(Command("admin"))
@@ -357,11 +345,11 @@ async def cb_adm_sb(cb: CallbackQuery) -> None:
     dur = max(5, db.cfg_int("abuse_dur_min"))
     until = int(time.time()) + dur * 60
     if kind == "clear":
-        for k in ("srv_luck_until", "srv_coins_until", "srv_gems_until", "srv_shiny_until"):
+        for k in ("srv_luck_until", "srv_coins_until", "srv_gems_until"):
             await db.set_setting(k, 0)
         await db.log_admin(cb.from_user.id, "Сбросил серверные бусты")
     elif kind == "all":
-        for k in ("luck", "coins", "gems", "shiny"):
+        for k in ("luck", "coins", "gems"):
             await db.set_setting(f"srv_{k}_mult", val)
             await db.set_setting(f"srv_{k}_until", until)
         await db.log_admin(cb.from_user.id, f"Комбо бустов x{val} на {dur}м")
@@ -422,12 +410,12 @@ async def cb_adm_sboss(cb: CallbackQuery) -> None:
     preset = cb.data.split(":")[2]
     dur = max(15, db.cfg_int("abuse_dur_min"))
     if preset == "ancient":
-        nm, hp, rg, hid = "Ancient Relic Boss", 2_500_000_000, 18_000, "huge_cat"
+        nm, hp, rg = "Ancient Relic Boss", 500_000_000, 18_000
     elif preset == "haunted":
-        nm, hp, rg, hid = "Haunted Overlord", 50_000_000_000, 32_000, "huge_crystal_dog"
+        nm, hp, rg = "Haunted Overlord", 5_000_000_000, 32_000
     else:
-        nm, hp, rg, hid = "Giant Diamond Chest", 50_000_000, 10_000, "huge_crystal_dog"
-    bid = await db.spawn_server_boss(nm, hp, rg, hid, dur)
+        nm, hp, rg = "Giant Diamond Chest", 25_000_000, 10_000
+    bid = await db.spawn_server_boss(nm, hp, rg, "huge_cat", dur)
     await db.log_admin(cb.from_user.id, f"Заспавнил Босса #{bid}: {nm}")
     await cb.answer(f"Босс {nm} на {dur}м", show_alert=True)
     await render_adm_abuse(cb)
@@ -461,8 +449,6 @@ async def fsm_adm_oann(m: Message, bot: Bot, state: FSMContext) -> None:
             pass
     await m.answer(f"Доставлено онлайну: {ok}/{len(uids)}")
 
-
-# -------------------- ИГРОКИ --------------------
 
 @router.callback_query(F.data.startswith("adm:users:"))
 async def cb_adm_users(cb: CallbackQuery) -> None:
@@ -568,10 +554,16 @@ async def cb_adm_upetm(cb: CallbackQuery) -> None:
 async def cb_adm_upet(cb: CallbackQuery) -> None:
     if not await db.is_admin(cb.from_user.id):
         return
-    _, _, uid_s, pid, tier, sh_s = cb.data.split(":")
-    tuid = int(uid_s)
-    ench = EXCLUSIVE_SHOP[pid]["enchant"] if pid in EXCLUSIVE_SHOP else ""
-    _, sn = await db.add_pet(tuid, pid, tier, is_shiny=int(sh_s), enchant=ench)
+    parts = cb.data.split(":")
+    tuid, pid, tier = int(parts[2]), parts[3], parts[4]
+    if pid not in PETS:
+        await cb.answer("Питомец не найден.", show_alert=True)
+        return
+    ench = EXCLUSIVE_SHOP[pid]["enchants"] if pid in EXCLUSIVE_SHOP else ""
+    if PETS[pid]["rar"] == "mythical":
+        from engine import _roll_enchants_for_pet
+        ench = _roll_enchants_for_pet("mythical")
+    _, sn = await db.add_pet(tuid, pid, tier, is_shiny=0, enchant=ench)
     await sync_team_power_cache(tuid)
     await db.log_admin(cb.from_user.id, f"Выдал {tuid} пета {tier} {pid}")
     await cb.answer(f"Выдан {PETS[pid]['name']}{' #' + str(sn) if sn else ''}", show_alert=True)
@@ -671,8 +663,6 @@ async def cb_adm_uadm(cb: CallbackQuery) -> None:
     await cb.answer("Права обновлены")
 
 
-# -------------------- ПРОМОКОДЫ, СИСТЕМА, /updatelog, БЭКАП И СБРОС БД --------------------
-
 @router.callback_query(F.data == "adm:promos")
 async def cb_adm_promos(cb: CallbackQuery) -> None:
     if not await db.is_admin(cb.from_user.id):
@@ -747,7 +737,7 @@ async def cb_adm_ulog_new(cb: CallbackQuery, state: FSMContext) -> None:
         return
     await state.set_state(AdminFSM.new_ulog)
     await cb.message.answer(
-        "Введите запись для /updatelog в формате:\n<code>v2.3 | Заголовок | Текст изменений</code>",
+        "Введите запись для /updatelog в формате:\n<code>v2.4 | Заголовок | Текст изменений</code>",
         parse_mode="HTML",
     )
     await cb.answer()
@@ -760,7 +750,7 @@ async def fsm_adm_ulog_new(m: Message, state: FSMContext) -> None:
     await state.clear()
     parts = [x.strip() for x in (m.text or "").split("|", 2)]
     if len(parts) < 3 or not parts[0] or not parts[2]:
-        await m.answer("Формат: <code>v2.3 | Заголовок | Текст изменений</code>", parse_mode="HTML")
+        await m.answer("Формат: <code>v2.4 | Заголовок | Текст изменений</code>", parse_mode="HTML")
         return
     await db.add_update_log(parts[0], parts[1], parts[2])
     await db.log_admin(m.from_user.id, f"Добавил апдейт-лог {parts[0]}")
@@ -797,15 +787,14 @@ async def fsm_adm_set(m: Message, state: FSMContext) -> None:
     sk = str((await state.get_data()).get("sk") or "")
     await state.clear()
     try:
-        v = float((m.text or "").replace(",", ".").strip())
+        v = int((m.text or "").strip())
         if v <= 0:
             raise ValueError
     except ValueError:
-        await m.answer("Нужно положительное число.")
+        await m.answer("Нужно положительное целое число.")
         return
-    val_str = str(int(v)) if sk == "enchant_cost_gems" else str(v)
-    await db.set_setting(sk, val_str)
-    await db.log_admin(m.from_user.id, f"Изменил {sk} -> {val_str}")
+    await db.set_setting(sk, str(v))
+    await db.log_admin(m.from_user.id, f"Изменил {sk} -> {v}")
     await render_adm_system(m, m.from_user.id)
 
 

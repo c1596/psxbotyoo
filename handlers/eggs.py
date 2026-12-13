@@ -1,4 +1,4 @@
-"""Магазин яиц v2.2: живые шансы от удачи, красные кнопки на закрытые яйца, скрытая сила ???/????."""
+"""Магазин яиц v2.3 (канон PSX 2021: усечённые %, ?? для Mythical/Huge, ??? сила Huge, красные закрытые)."""
 
 from __future__ import annotations
 
@@ -48,20 +48,14 @@ def _build_hatch_qty_buttons(
     bon: Dict[str, Any],
     back_page: int,
 ) -> List[Dict[str, Any]]:
+    """Канон 2021: x1, x3 (Triple Eggs), Auto x10 (Auto Hatch). Octuple x8 в 2021 не было."""
     g_flag = "1" if golden else "0"
     row1 = [btn_cb(f"x1 ({fmt_num(unit_cost)}{cur_ico})", f"eggs:hatch:{egg_id}:{g_flag}:1:{back_page}", style="success")]
     if bon["has_triple"]:
         row1.append(btn_cb(f"x3 ({fmt_num(unit_cost * 3)})", f"eggs:hatch:{egg_id}:{g_flag}:3:{back_page}", style="primary"))
-    if bon["has_triple"] and bon["has_skip"]:
-        row1.append(btn_cb(f"x8 ({fmt_num(unit_cost * 8)})", f"eggs:hatch:{egg_id}:{g_flag}:8:{back_page}", style="danger"))
-
-    rows = [blk_buttons(row1)]
     if bon["has_auto_hatch"]:
-        rows.append(blk_buttons([
-            btn_cb(f"Auto x10 ({fmt_num(unit_cost * 10)})", f"eggs:hatch:{egg_id}:{g_flag}:10:{back_page}", style="primary"),
-            btn_cb(f"Auto x25 ({fmt_num(unit_cost * 25)})", f"eggs:hatch:{egg_id}:{g_flag}:25:{back_page}", style="danger"),
-        ]))
-    return rows
+        row1.append(btn_cb(f"Auto x10 ({fmt_num(unit_cost * 10)})", f"eggs:hatch:{egg_id}:{g_flag}:10:{back_page}", style="danger"))
+    return [blk_buttons(row1)]
 
 
 async def render_eggs_list(
@@ -99,7 +93,7 @@ async def render_eggs_list(
     blocks.append(blk_buttons([
         btn_cb("Spawn", "eggs:tab:spawn:0", style="primary" if tab == "spawn" else None),
         btn_cb("Gold S", "eggs:tab:spawn_g:0", style="primary" if tab == "spawn_g" else None),
-        btn_cb("🩷 Exclusive", "shop:tab:ex:0", style="primary"),
+        btn_cb("🩷 Exclusive Shop", "shop:tab:ex:0", style="primary"),
     ]))
     blocks.append(blk_buttons([
         btn_cb(
@@ -194,7 +188,7 @@ async def render_egg_detail(
     cur_ico = "🌟" if egg["cur"] == "fantasy_coins" else "💰"
     cur_bal = int(u["fantasy_coins"]) if egg["cur"] == "fantasy_coins" else int(u["coins"])
 
-    # Живой пересчёт процентов с учётом текущей аддитивной удачи
+    # Живой пересчёт процентов с учётом аддитивной удачи + усечение до десятых/сотых (без утечки 0.003%)
     eff_drops = calc_egg_effective_chances(egg["drops"], bon["luck_mult"])
 
     t_rows = []
@@ -219,7 +213,7 @@ async def render_egg_detail(
             m = PETS[item["pet_id"]]
             lbl = (
                 f"{RARITIES[m['rar']]['ico']}{TIERS[item['tier']]['ico']} {m['name']}"
-                f"{' ✨' if item['shiny'] else ''}{' (удал.)' if item['deleted'] else ''}"
+                f"{' (удал.)' if item['deleted'] else ''}"
             )
             counts[lbl] = counts.get(lbl, 0) + 1
         blocks.append(blk_paragraph(rt_bold("Выпало: "), ", ".join(f"{k} x{v}" for k, v in counts.items())))
@@ -255,7 +249,7 @@ async def render_autodel_screen(target: Union[Message, CallbackQuery], uid: int)
 
     blocks = [
         blk_paragraph(rt_bold("Auto-Delete")),
-        blk_paragraph(rt_italic("Mythical, Exclusive, Huge и Shiny не удаляются.")),
+        blk_paragraph(rt_italic("Mythical, Exclusive и Huge не автоудаляются.")),
         blk_table(t_rows, headers=["Редкость", "Статус"]),
         blk_buttons(btns[:2]),
         blk_buttons(btns[2:]),
@@ -302,7 +296,7 @@ async def cb_eggs_hatch(cb: CallbackQuery) -> None:
         await cb.answer(msg, show_alert=True)
         return
     await render_egg_detail(cb, cb.from_user.id, eid, g_s == "1", back_p, hatch_summary=res)
-    await cb.answer("Выпал Huge!" if res.get("huges") else msg, show_alert=bool(res.get("huges")))
+    await cb.answer("Выпал Huge Cat!" if res.get("huges") else msg, show_alert=bool(res.get("huges")))
 
 
 @router.callback_query(F.data == "eggs:autodel")
