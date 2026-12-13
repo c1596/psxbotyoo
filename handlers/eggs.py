@@ -1,11 +1,11 @@
-"""Магазин яиц v2.3 (канон PSX 2021: усечённые %, ?? для Mythical/Huge, ??? сила Huge, красные закрытые)."""
+"""Магазин яиц: живые шансы от удачи, КД открытия (3.0с / 1.2с) и фоновый Auto Hatch (x1 / x3)."""
 
 from __future__ import annotations
 
 import json
 from typing import Any, Dict, List, Optional, Union
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -24,9 +24,12 @@ from data_world import (
 from database import db
 from engine import (
     calc_egg_effective_chances,
+    get_auto_hatch_info,
     get_player_bonuses,
     hatch_egg,
     parse_json_list,
+    start_auto_hatch,
+    stop_auto_hatch,
     touch_player,
 )
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
@@ -40,7 +43,20 @@ def _normalize_egg_tab(tab: str) -> str:
     return t if t in ("spawn", "spawn_g", "fantasy", "fantasy_g") else "spawn"
 
 
+def _auto_hatch_status_block(uid: int) -> Optional[Dict[str, Any]]:
+    st = get_auto_hatch_info(uid)
+    if not st:
+        return None
+    ename = EGG_MAP.get(str(st["egg_id"]), {}).get("name", str(st["egg_id"]))
+    g_s = "Golden " if st.get("golden") else ""
+    return blk_paragraph(
+        rt_bold("🤖 Auto Hatch активен: "),
+        f"{g_s}{ename} x{st['qty']} (КД {st['cd']:g}с) | Открыто: {st['hatched']}",
+    )
+
+
 def _build_hatch_qty_buttons(
+    uid: int,
     egg_id: str,
     golden: bool,
     unit_cost: int,
@@ -48,14 +64,26 @@ def _build_hatch_qty_buttons(
     bon: Dict[str, Any],
     back_page: int,
 ) -> List[Dict[str, Any]]:
-    """Канон 2021: x1, x3 (Triple Eggs), Auto x10 (Auto Hatch). Octuple x8 в 2021 не было."""
+    """Ручное открытие (x1 / x3) и фоновый Auto Hatch (x1 / x3 с Triple Eggs) по КД."""
     g_flag = "1" if golden else "0"
     row1 = [btn_cb(f"x1 ({fmt_num(unit_cost)}{cur_ico})", f"eggs:hatch:{egg_id}:{g_flag}:1:{back_page}", style="success")]
     if bon["has_triple"]:
         row1.append(btn_cb(f"x3 ({fmt_num(unit_cost * 3)})", f"eggs:hatch:{egg_id}:{g_flag}:3:{back_page}", style="primary"))
-    if bon["has_auto_hatch"]:
-        row1.append(btn_cb(f"Auto x10 ({fmt_num(unit_cost * 10)})", f"eggs:hatch:{egg_id}:{g_flag}:10:{back_page}", style="danger"))
-    return [blk_buttons(row1)]
+    rows = [blk_buttons(row1)]
+
+    ah = get_auto_hatch_info(uid)
+    if ah:
+        rows.append(blk_buttons([
+            btn_cb(f"⏹ Стоп Auto Hatch ({ah['hatched']})", f"eggs:autostop:{egg_id}:{g_flag}:{back_page}", style="danger"),
+            btn_cb("🔄 Обновить", f"eggs:v:{egg_id}:{g_flag}:{back_page}"),
+        ]))
+    elif bon["has_auto_hatch"]:
+        cd_s = f"{bon['hatch_cd']:g}с"
+        auto_row = [btn_cb(f"🤖 Auto x1 ({cd_s})", f"eggs:autostart:{egg_id}:{g_flag}:1:{back_page}", style="primary")]
+        if bon["has_triple"]:
+            auto_row.append(btn_cb(f"🤖 Auto x3 ({cd_s})", f"eggs:autostart:{egg_id}:{g_flag}:3:{back_page}", style="danger"))
+        rows.append(blk_buttons(auto_row))
+    return rows
 
 
 async def render_eggs_list(
@@ -84,9 +112,13 @@ async def render_eggs_list(
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"🥚 Яйца | {tab_titles[tab]}")),
         blk_paragraph(
-            f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])} | 💎 {fmt_num(u['diamonds'])} | 🍀 x{bon['luck_mult']:g}"
+            f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])} | 💎 {fmt_num(u['diamonds'])} | 🍀 x{bon['luck_mult']:g} | КД {bon['hatch_cd']:g}с"
         ),
     ]
+    ah_blk = _auto_hatch_status_block(uid)
+    if ah_blk:
+        blocks.append(ah_blk)
+        blocks.append(blk_buttons([btn_cb("⏹ Стоп Auto Hatch", f"eggs:autostoplist:{tab}:{page}", style="danger")]))
     if last_note:
         blocks.append(blk_paragraph(rt_italic(last_note)))
 
@@ -133,7 +165,6 @@ async def render_eggs_list(
                 f"{fmt_num(cost)} {cur_ico}",
                 "Открыто" if ok_b else f"🔒 {b_lbl}",
             ])
-            # Доступные яйца зелёные, закрытые красные
             btn_buf.append(btn_cb(
                 f"{'' if ok_b else '🔒 '}{e['name'].replace(' Egg', '')}",
                 f"eggs:v:{e['id']}:{'1' if is_gold else '0'}:{page}",
@@ -188,7 +219,6 @@ async def render_egg_detail(
     cur_ico = "🌟" if egg["cur"] == "fantasy_coins" else "💰"
     cur_bal = int(u["fantasy_coins"]) if egg["cur"] == "fantasy_coins" else int(u["coins"])
 
-    # Живой пересчёт процентов с учётом аддитивной удачи + усечение до десятых/сотых (без утечки 0.003%)
     eff_drops = calc_egg_effective_chances(egg["drops"], bon["luck_mult"])
 
     t_rows = []
@@ -203,9 +233,12 @@ async def render_egg_detail(
     luck_tag = f" | 🍀 x{bon['luck_mult']:g}" + (" (влияет на %)" if bon["luck_mult"] > 1.0 else "")
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"{'Golden ' if golden else ''}{egg['name']} ({fmt_num(cost)} {cur_ico})")),
-        blk_paragraph(f"Баланс: {fmt_num(cur_bal)} {cur_ico} | Места: {len(all_pets)}/{bon['inv_cap']}{luck_tag}"),
-        blk_table(t_rows, headers=["Питомец", "Сила", "Шанс"]),
+        blk_paragraph(f"Баланс: {fmt_num(cur_bal)} {cur_ico} | Места: {len(all_pets)}/{bon['inv_cap']} | КД {bon['hatch_cd']:g}с{luck_tag}"),
     ]
+    ah_blk = _auto_hatch_status_block(uid)
+    if ah_blk:
+        blocks.append(ah_blk)
+    blocks.append(blk_table(t_rows, headers=["Питомец", "Сила", "Шанс"]))
 
     if hatch_summary:
         counts: Dict[str, int] = {}
@@ -221,7 +254,7 @@ async def render_egg_detail(
             blocks.append(blk_paragraph(rt_bold("HUGE: "), ", ".join(hatch_summary["huges"])))
 
     if ok_b:
-        blocks.extend(_build_hatch_qty_buttons(egg_id, golden, cost, cur_ico, bon, back_page))
+        blocks.extend(_build_hatch_qty_buttons(uid, egg_id, golden, cost, cur_ico, bon, back_page))
     else:
         need_lbl = "Dominus Gate" if egg["biome"] == "dominus" else BIOME_MAP[egg["biome"]]["name"]
         blocks.append(blk_buttons([
@@ -293,10 +326,39 @@ async def cb_eggs_hatch(cb: CallbackQuery) -> None:
     back_p = int(parts[5]) if len(parts) > 5 else 0
     ok, msg, res = await hatch_egg(cb.from_user.id, eid, g_s == "1", qty)
     if not ok:
-        await cb.answer(msg, show_alert=True)
+        await cb.answer(msg, show_alert=False)
         return
     await render_egg_detail(cb, cb.from_user.id, eid, g_s == "1", back_p, hatch_summary=res)
     await cb.answer("Выпал Huge Cat!" if res.get("huges") else msg, show_alert=bool(res.get("huges")))
+
+
+@router.callback_query(F.data.startswith("eggs:autostart:"))
+async def cb_eggs_autostart(cb: CallbackQuery, bot: Bot) -> None:
+    touch_player(cb.from_user.id)
+    parts = cb.data.split(":")
+    eid, g_s, qty, back_p = parts[2], parts[3], int(parts[4]), int(parts[5])
+    ok, msg = await start_auto_hatch(cb.from_user.id, eid, g_s == "1", qty, bot, cb.message.chat.id)
+    await cb.answer(msg, show_alert=not ok)
+    await render_egg_detail(cb, cb.from_user.id, eid, g_s == "1", back_p)
+
+
+@router.callback_query(F.data.startswith("eggs:autostop:"))
+async def cb_eggs_autostop(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    parts = cb.data.split(":")
+    eid, g_s, back_p = parts[2], parts[3], int(parts[4])
+    _, msg = stop_auto_hatch(cb.from_user.id)
+    await cb.answer(msg, show_alert=True)
+    await render_egg_detail(cb, cb.from_user.id, eid, g_s == "1", back_p)
+
+
+@router.callback_query(F.data.startswith("eggs:autostoplist:"))
+async def cb_eggs_autostoplist(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    _, _, tab, p_s = cb.data.split(":")
+    _, msg = stop_auto_hatch(cb.from_user.id)
+    await cb.answer(msg, show_alert=True)
+    await render_eggs_list(cb, cb.from_user.id, tab, int(p_s))
 
 
 @router.callback_query(F.data == "eggs:autodel")
