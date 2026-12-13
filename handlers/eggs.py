@@ -1,4 +1,4 @@
-"""Магазин яиц: живые шансы от удачи, КД открытия (3.0с / 1.2с) и фоновый Auto Hatch (x1 / x3)."""
+"""Магазин яиц v1.1: Spawn + Fantasy I-III (Hell/Heaven), КД открытия (3.0с / 1.2с) и фоновый Auto Hatch."""
 
 from __future__ import annotations
 
@@ -64,7 +64,6 @@ def _build_hatch_qty_buttons(
     bon: Dict[str, Any],
     back_page: int,
 ) -> List[Dict[str, Any]]:
-    """Ручное открытие (x1 / x3) и фоновый Auto Hatch (x1 / x3 с Triple Eggs) по КД."""
     g_flag = "1" if golden else "0"
     row1 = [btn_cb(f"x1 ({fmt_num(unit_cost)}{cur_ico})", f"eggs:hatch:{egg_id}:{g_flag}:1:{back_page}", style="success")]
     if bon["has_triple"]:
@@ -105,7 +104,7 @@ async def render_eggs_list(
     tab_titles = {
         "spawn":     "Spawn World",
         "spawn_g":   "Spawn World (Golden x9)",
-        "fantasy":   "Fantasy World",
+        "fantasy":   "Fantasy World (7 яиц)",
         "fantasy_g": "Fantasy World (Golden x9)",
     }
 

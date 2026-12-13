@@ -1,4 +1,4 @@
-"""Инвентарь v2.3 (канон 2021: сила ??? для Huge, фиксированный урон Exclusive, мульти-чары, без Shiny)."""
+"""Инвентарь v1.1: защита лотов Trading Plaza, RAP, кнопка выставления на Плазу и коллекция."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
 
     filtered = list(all_pets)
     if flt == "eq":
-        filtered = [p for p in filtered if int(p["equipped"]) == 1]
+        filtered = [p for p in filtered if int(p["equipped"]) == 1 and not p.get("plaza_lot_id")]
     elif flt == "huge":
         filtered = [p for p in filtered if PETS.get(p["pet_id"], {}).get("rar") in ("huge", "exclusive")]
     elif flt == "ench":
@@ -64,11 +64,18 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
     for p in chunk:
         pw = calc_pet_power(p, top4_avg)
         pw_disp = fmt_pet_power_display(p["pet_id"], pw)
-        st = "Команда" if int(p["equipped"]) else ("🔒" if int(p["is_locked"]) else "-")
+        if p.get("plaza_lot_id"):
+            st = "🏷 Плаза"
+        elif int(p["equipped"]):
+            st = "Команда"
+        elif int(p["is_locked"]):
+            st = "🔒"
+        else:
+            st = "-"
         t_rows.append([rt_bold(fmt_pet_name(p)), (pw_disp, "right"), st])
         pm = PETS.get(p["pet_id"], {"ico": "🐾", "name": p["pet_id"]})
         p_btns.append(btn_cb(
-            f"{'• ' if p['equipped'] else ''}{pm['name'][:11]}",
+            f"{'• ' if p['equipped'] else ('🏷 ' if p.get('plaza_lot_id') else '')}{pm['name'][:11]}",
             f"inv:v:{p['id']}:{flt}:{page}",
         ))
         if len(p_btns) == 3:
@@ -79,11 +86,10 @@ async def render_inventory(target: Union[Message, CallbackQuery], uid: int, flt:
     if not t_rows:
         t_rows.append(["Пусто", "-", "-"])
 
+    eq_cnt = sum(1 for p in all_pets if int(p["equipped"]) == 1 and not p.get("plaza_lot_id"))
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"🐾 Инвентарь ({len(all_pets)}/{bon['inv_cap']})")),
-        blk_paragraph(
-            f"Сила команды: {fmt_num(team_pwr)} ({sum(1 for p in all_pets if p['equipped'])}/{bon['equip_slots']})"
-        ),
+        blk_paragraph(f"Сила команды: {fmt_num(team_pwr)} ({eq_cnt}/{bon['equip_slots']})"),
         blk_buttons([
             btn_cb("Все", "inv:f:all:0", style="primary" if flt == "all" else None),
             btn_cb("Команда", "inv:f:eq:0", style="success" if flt == "eq" else None),
@@ -125,6 +131,7 @@ async def render_pet_detail(
     meta = PETS.get(p["pet_id"], {"name": p["pet_id"], "ico": "🐾", "rar": "basic", "power": 1})
     rar = RARITIES[meta["rar"]]
     tier = TIERS[p["tier"]]
+    on_plaza = bool(p.get("plaza_lot_id"))
 
     eks = parse_pet_enchants(p.get("enchant"))
     ench_txt = ", ".join(f"{ENCHANTS[k]['ico']} {ENCHANTS[k]['name']}" for k in eks) if eks else "Нет"
@@ -133,35 +140,49 @@ async def render_pet_detail(
     if meta["rar"] == "huge":
         pw_disp += " (Best Friend: 100% топ-4)"
 
+    rap = await db.get_pet_rap(str(p["pet_id"]), str(p["tier"]))
+    status_s = (
+        f"🏷 На Плазе ({fmt_num(p.get('plaza_price') or 0)}💎)"
+        if on_plaza else
+        f"{'В команде' if p['equipped'] else 'В инвентаре'} | {'🔒 Замок' if p['is_locked'] else 'Открыт'}"
+    )
+
     rows = [
         [rt_bold("Питомец"), fmt_pet_name(p)],
         [rt_bold("Редкость"), f"{rar['ico']} {rar['name']} | {tier['name']}"],
         [rt_bold("Сила"), pw_disp],
         [rt_bold("Чары"), ench_txt],
-        [rt_bold("Статус"), f"{'В команде' if p['equipped'] else 'В инвентаре'} | {'🔒 Замок' if p['is_locked'] else 'Открыт'}"],
+        [rt_bold("RAP (Плаза)"), f"{fmt_num(rap)} 💎" if rap else "нет сделок"],
+        [rt_bold("Статус"), status_s],
     ]
     if meta["rar"] in ("huge", "exclusive"):
         ex = await db.get_exist_count(p["pet_id"], p["tier"])
         rows.append([rt_bold("Exist"), f"{ex:,} (№{int(p['serial_num']):04d})"])
 
-    can_enchant = meta["rar"] not in ("mythical", "exclusive", "huge")
-    act_row1 = [
-        btn_cb("Снять" if p["equipped"] else "Надеть", f"inv:eq:{inst_id}:{flt}:{back_page}", style="success" if not p["equipped"] else "primary"),
-    ]
-    if can_enchant:
-        act_row1.append(btn_cb("Зачаровать", f"mch:ench_p:{inst_id}", style="primary"))
-
-    act_row2 = [btn_cb("Снять замок" if p["is_locked"] else "Замок", f"inv:lck:{inst_id}:{flt}:{back_page}")]
-    if not p["equipped"] and not p["is_locked"]:
-        act_row2.append(btn_cb("Удалить", f"inv:del:{inst_id}:{flt}:{back_page}", style="danger"))
-
-    blocks = [
+    blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold("Питомец")),
         blk_table(rows),
-        blk_buttons(act_row1),
-        blk_buttons(act_row2),
-        blk_buttons([btn_cb("Назад", f"inv:f:{flt}:{back_page}")]),
     ]
+    if on_plaza:
+        blocks.append(blk_buttons([
+            btn_cb("🏛 Открыть лот на Плазе", f"plz:v:{p['plaza_lot_id']}:mine:0", style="primary"),
+        ]))
+    else:
+        can_enchant = meta["rar"] not in ("mythical", "exclusive", "huge")
+        act_row1 = [
+            btn_cb("Снять" if p["equipped"] else "Надеть", f"inv:eq:{inst_id}:{flt}:{back_page}", style="success" if not p["equipped"] else "primary"),
+        ]
+        if can_enchant:
+            act_row1.append(btn_cb("Зачаровать", f"mch:ench_p:{inst_id}", style="primary"))
+        blocks.append(blk_buttons(act_row1))
+
+        act_row2 = [btn_cb("Снять замок" if p["is_locked"] else "Замок", f"inv:lck:{inst_id}:{flt}:{back_page}")]
+        if not p["equipped"] and not p["is_locked"]:
+            act_row2.append(btn_cb("🏛 На Плазу", f"plz:spick:{inst_id}", style="primary"))
+            act_row2.append(btn_cb("Удалить", f"inv:del:{inst_id}:{flt}:{back_page}", style="danger"))
+        blocks.append(blk_buttons(act_row2))
+
+    blocks.append(blk_buttons([btn_cb("Назад", f"inv:f:{flt}:{back_page}")]))
     await send_rich_screen(target, blocks)
 
 
@@ -242,6 +263,7 @@ async def cb_inv_delweak(cb: CallbackQuery) -> None:
         int(p["id"]) for p in all_pets
         if int(p["equipped"]) == 0
         and int(p["is_locked"]) == 0
+        and not p.get("plaza_lot_id")
         and not parse_pet_enchants(p.get("enchant"))
         and PETS.get(p["pet_id"], {}).get("rar") in ("basic", "rare", "epic")
     ]
@@ -268,6 +290,10 @@ async def cb_inv_v(cb: CallbackQuery) -> None:
 async def cb_inv_lck(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     _, _, iid_s, flt, p_s = cb.data.split(":")
+    p = await db.get_pet(cb.from_user.id, int(iid_s))
+    if p and p.get("plaza_lot_id"):
+        await cb.answer("Сначала снимите питомца со стенда Плазы.", show_alert=True)
+        return
     ok, val = await db.toggle_pet_lock(cb.from_user.id, int(iid_s))
     await cb.answer("Замок включён" if val else "Замок снят" if ok else "Не найден")
     await render_pet_detail(cb, cb.from_user.id, int(iid_s), flt, int(p_s))
@@ -278,11 +304,15 @@ async def cb_inv_eq(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     _, _, iid_s, flt, p_s = cb.data.split(":")
     uid, iid = cb.from_user.id, int(iid_s)
+    p = await db.get_pet(uid, iid)
+    if p and p.get("plaza_lot_id"):
+        await cb.answer("Нельзя надеть питомца, пока он выставлен на Плазе.", show_alert=True)
+        return
     u = await db.get_user(uid)
     all_pets = await db.get_pets(uid)
     col_cnt = len(await db.get_collection_entries(uid))
     bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
-    eq_ids = [int(p["id"]) for p in all_pets if int(p["equipped"]) == 1]
+    eq_ids = [int(x["id"]) for x in all_pets if int(x["equipped"]) == 1 and not x.get("plaza_lot_id")]
     if iid in eq_ids:
         eq_ids.remove(iid)
     else:
@@ -301,7 +331,7 @@ async def cb_inv_del(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     _, _, iid_s, flt, p_s = cb.data.split(":")
     cnt = await db.delete_pets(cb.from_user.id, [int(iid_s)])
-    await cb.answer("Удалён" if cnt else "Нельзя удалить надетого или под замком.", show_alert=not cnt)
+    await cb.answer("Удалён" if cnt else "Нельзя удалить надетого, под замком или на Плазе.", show_alert=not cnt)
     await render_inventory(cb, cb.from_user.id, flt, int(p_s))
 
 

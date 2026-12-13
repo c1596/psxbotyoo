@@ -1,4 +1,4 @@
-"""Главное меню, фарм, боссы, миры, топы, квесты, достижения, /updatelog и профиль (v2.3)."""
+"""Главное меню, фарм, анти-макрос, боссы, миры (до Heaven Island), топы, квесты, 53 достижения и /updatelog."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import random
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
@@ -19,7 +19,6 @@ from data_world import (
     ACHIEVEMENTS,
     ACH_CATEGORIES,
     ACH_DIFFICULTIES,
-    fmt_ach_reward,
     BIOME_MAP,
     BOOSTS_META,
     DAILY_QUESTS,
@@ -27,9 +26,11 @@ from data_world import (
     FANTASY_BIOMES,
     FANTASY_CANNON_COST_COINS,
     FANTASY_ORDER,
+    HEAVEN_GATE_COST_GEMS,
     PETS,
     SPAWN_BIOMES,
     SPAWN_ORDER,
+    fmt_ach_reward,
     fmt_left,
     fmt_num,
     get_rank_for_score,
@@ -39,12 +40,13 @@ from engine import (
     GOLDEN_SURPRISE_READY,
     calc_team_power,
     claim_achievement,
-    claim_all_achievements,
-    get_ach_passive_bonuses,
-    get_ach_progress_val,
     claim_afk_farm,
+    claim_all_achievements,
     claim_daily_quest,
     claim_golden_surprise_chest,
+    get_ach_passive_bonuses,
+    get_ach_progress_val,
+    get_macro_challenge,
     get_player_bonuses,
     get_safe_cd_left,
     get_server_boosts,
@@ -54,6 +56,7 @@ from engine import (
     hit_server_boss,
     parse_json_dict,
     parse_json_list,
+    solve_macro_challenge,
     sync_team_power_cache,
     touch_player,
 )
@@ -80,7 +83,7 @@ def main_reply_kb(is_admin: bool = False) -> ReplyKeyboardMarkup:
         [KeyboardButton(text="⛏ Фармить"), KeyboardButton(text="🥚 Яйца")],
         [KeyboardButton(text="🐾 Инвентарь"), KeyboardButton(text="🏭 Машины")],
         [KeyboardButton(text="🗺 Миры и Биомы"), KeyboardButton(text="🏆 Топы и Ранги")],
-        [KeyboardButton(text="🛒 Магазин"), KeyboardButton(text="🤝 Трейд")],
+        [KeyboardButton(text="🛒 Магазин"), KeyboardButton(text="🏛 Плаза и Трейд")],
         [KeyboardButton(text="🧪 Бусты / Квесты"), KeyboardButton(text="👤 Профиль")],
     ]
     if is_admin:
@@ -88,7 +91,7 @@ def main_reply_kb(is_admin: bool = False) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, input_field_placeholder="Pet Simulator X")
 
 
-async def _server_banner_blocks() -> List[Dict[str, Any]]:
+async def _server_banner_blocks() -> Tuple[List[Dict[str, Any]], bool]:
     srv = get_server_boosts()
     tags: List[str] = []
     if srv["luck"] > 1.0:
@@ -101,9 +104,16 @@ async def _server_banner_blocks() -> List[Dict[str, Any]]:
     if sboss:
         pct = round((int(sboss["cur_hp"]) / max(1, int(sboss["max_hp"]))) * 100, 1)
         tags.append(f"Босс {sboss['name']} ({pct}%)")
+
+    visit, _ = await db.get_or_spawn_merchant(force=False)
+    merch_on = bool(visit)
+    if visit:
+        m_left = max(0, int(visit["ends_at"]) - int(time.time()))
+        tags.append(f"🕵️‍♂️ Торговец ({fmt_left(m_left)})")
+
     if not tags:
-        return []
-    return [blk_paragraph(rt_bold("Активно: "), " | ".join(tags))]
+        return [], merch_on
+    return [blk_paragraph(rt_bold("Активно: "), " | ".join(tags))], merch_on
 
 
 @router.message(CommandStart())
@@ -113,6 +123,7 @@ async def cmd_start(m: Message, state: FSMContext) -> None:
     touch_player(uid)
     u, is_new = await db.ensure_user(uid, m.from_user.username or "", m.from_user.full_name or "")
     await db.inc_setting("visits", 1)
+    await db.get_free_gifts_state(uid)
     is_adm = await db.is_admin(uid)
     pwr = await sync_team_power_cache(uid)
 
@@ -122,9 +133,10 @@ async def cmd_start(m: Message, state: FSMContext) -> None:
     cur_b = BIOME_MAP.get(u["current_biome"], BIOME_MAP["town"])
     rk, _ = get_rank_for_score(int(u["total_earned"]))
     vip_s = "[VIP] " if bon["has_vip"] else ""
+    banners, merch_on = await _server_banner_blocks()
 
     blocks = [
-        *(await _server_banner_blocks()),
+        *banners,
         blk_paragraph(rt_bold(f"Pet Simulator X ({config.BOT_VERSION})")),
         blk_paragraph(
             f"{vip_s}{u['full_name']}"
@@ -133,17 +145,17 @@ async def cmd_start(m: Message, state: FSMContext) -> None:
         blk_table([
             [rt_bold("Локация"), f"{cur_b['ico']} {cur_b['name']}"],
             [rt_bold("Баланс"), f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])} | 💎 {fmt_num(u['diamonds'])}"],
-            [rt_bold("Сила команды"), f"{fmt_num(pwr)} ({sum(1 for p in all_pets if p['equipped'])}/{bon['equip_slots']})"],
+            [rt_bold("Сила команды"), f"{fmt_num(pwr)} ({sum(1 for p in all_pets if p['equipped'] and not p.get('plaza_lot_id'))}/{bon['equip_slots']})"],
             [rt_bold("Ранг"), f"{rk['ico']} {rk['name']}"],
         ]),
         blk_buttons([
             btn_cb("⛏ Фармить", "farm:home", style="success"),
             btn_cb("🥚 Яйца", "eggs:tab:spawn:0", style="primary"),
-            btn_cb("🛒 Магазин", "gp:home", style="danger"),
+            btn_cb("🏛 Плаза", "plz:home", style="danger"),
         ]),
         blk_buttons([
-            btn_cb("🗺 Миры", "biomes:world:spawn"),
-            btn_cb("🏆 Топы", "lb:power"),
+            btn_cb("🎁 Free Gifts", "gft:home", style="success"),
+            btn_cb("🕵️‍♂️ Торговец", "mrc:home", style="danger" if merch_on else None),
             btn_cb("📰 Обновления", "ulog:list"),
         ]),
     ]
@@ -214,13 +226,33 @@ async def cb_ulog_view(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
-# -------------------- ФАРМ --------------------
+# -------------------- ФАРМ + МЯГКИЙ АНТИ-МАКРОС --------------------
+
+async def render_macro_screen(target: Union[Message, CallbackQuery], uid: int, note: str = "") -> None:
+    ch = get_macro_challenge(uid)
+    if not ch:
+        await render_farm_screen(target, uid)
+        return
+    btns = [btn_cb(lbl, f"farm:macro:{k}", style="primary") for k, lbl in ch["choices"]]
+    blocks: List[Dict[str, Any]] = [
+        blk_paragraph(rt_bold("🛡 Проверка активности")),
+        blk_paragraph(f"Нажмите кнопку: {ch['answer_lbl']}, чтобы продолжить фарм."),
+    ]
+    if note:
+        blocks.append(blk_paragraph(rt_italic(note)))
+    blocks.append(blk_buttons(btns))
+    await send_rich_screen(target, blocks)
+
 
 async def render_farm_screen(
     target: Union[Message, CallbackQuery],
     uid: int,
     last_log: Optional[str] = None,
 ) -> None:
+    if get_macro_challenge(uid):
+        await render_macro_screen(target, uid)
+        return
+
     u = await db.get_user(uid)
     b_id = u["current_biome"] if u["current_biome"] in BIOME_MAP else "town"
     biome = BIOME_MAP[b_id]
@@ -236,6 +268,7 @@ async def render_farm_screen(
     afk_on = bool(u.get("afk_biome") and int(u.get("afk_started_at") or 0) > 0)
     afk_sec = (int(time.time()) - int(u["afk_started_at"])) if afk_on else 0
     safe_cd = get_safe_cd_left(uid)
+    banners, merch_on = await _server_banner_blocks()
 
     info_rows = [
         [rt_bold("Биом"), f"{biome['ico']} {biome['name']}"],
@@ -253,7 +286,7 @@ async def render_farm_screen(
         info_rows.append([rt_bold("AFK"), f"{ab['name']} ({fmt_left(min(afk_sec, config.AFK_MAX_MINUTES * 60))}/{config.AFK_MAX_MINUTES}м)"])
 
     blocks: List[Dict[str, Any]] = [
-        *(await _server_banner_blocks()),
+        *banners,
         blk_paragraph(rt_bold(f"⛏ Фарм | {biome['ico']} {biome['name']}")),
     ]
     if last_log:
@@ -275,7 +308,7 @@ async def render_farm_screen(
 
     if GOLDEN_SURPRISE_READY.get(uid) == b_id:
         blocks.append(blk_buttons([
-            btn_cb("✨ Золотой сундук (x3 лут)", f"farm:gold:{b_id}", style="danger"),
+            btn_cb("✨ Золотой сундук (x2.5 лут)", f"farm:gold:{b_id}", style="danger"),
         ]))
 
     safe_btn_lbl = f"🔐 Сейф ({int(safe_cd) + 1}с)" if safe_cd > 0.1 else "🔐 Сейф"
@@ -295,8 +328,10 @@ async def render_farm_screen(
     sboss = await db.get_active_server_boss()
     if sboss:
         extra_row.append(btn_cb("👹 Серверный Босс", "sboss:view", style="danger"))
+    if merch_on:
+        extra_row.append(btn_cb("🕵️‍♂️ Торговец", "mrc:home", style="success"))
     if extra_row:
-        blocks.append(blk_buttons(extra_row))
+        blocks.append(blk_buttons(extra_row[:3]))
 
     if afk_on:
         blocks.append(blk_buttons([
@@ -328,12 +363,26 @@ async def cb_farm_home(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
+@router.callback_query(F.data.startswith("farm:macro:"))
+async def cb_farm_macro(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    chosen = cb.data.split(":")[2]
+    ok, msg = solve_macro_challenge(cb.from_user.id, chosen)
+    await cb.answer(msg, show_alert=not ok)
+    if ok:
+        await render_farm_screen(cb, cb.from_user.id, last_log="Проверка пройдена.")
+    else:
+        await render_macro_screen(cb, cb.from_user.id, note=msg)
+
+
 @router.callback_query(F.data.startswith("farm:hit:"))
 async def cb_farm_hit(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     _, _, b_id, idx_s, hits_s = cb.data.split(":")
     ok, msg, res = await hit_biome_target(cb.from_user.id, b_id, int(idx_s), int(hits_s))
     if not ok:
+        if res.get("macro"):
+            await render_macro_screen(cb, cb.from_user.id)
         await cb.answer(msg, show_alert=False)
         return
     ex_s = (" | " + "; ".join(res["extra"])) if res.get("extra") else ""
@@ -357,6 +406,8 @@ async def cb_farm_boss(cb: CallbackQuery) -> None:
     b_id = cb.data.split(":")[2]
     ok, msg, res = await hit_biome_boss_chest(cb.from_user.id, b_id)
     if not ok:
+        if res.get("macro"):
+            await render_macro_screen(cb, cb.from_user.id)
         await cb.answer(msg, show_alert=False)
         return
     ex_s = (" | " + "; ".join(res["extra"])) if res.get("extra") else ""
@@ -442,13 +493,14 @@ async def cb_sboss_hit(cb: CallbackQuery) -> None:
     await render_server_boss(cb, cb.from_user.id, last_log=msg if ok else "")
 
 
-# -------------------- МИРЫ И БИОМЫ --------------------
+# -------------------- МИРЫ И БИОМЫ (SPAWN + FANTASY I-III + HEAVEN GATE) --------------------
 
 async def render_biomes_screen(target: Union[Message, CallbackQuery], uid: int, world: str = "spawn") -> None:
     u = await db.get_user(uid)
     unlocked = set(parse_json_list(u.get("unlocked_biomes_json")))
     cur_b = str(u.get("current_biome") or "town")
     dom_on = int(u.get("dominus_gate") or 0) == 1
+    hgate_on = int(u.get("heaven_gate") or 0) == 1
     fant_on = int(u.get("fantasy_unlocked") or 0) == 1
 
     blocks: List[Dict[str, Any]] = [
@@ -456,7 +508,7 @@ async def render_biomes_screen(target: Union[Message, CallbackQuery], uid: int, 
         blk_paragraph(f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])} | 💎 {fmt_num(u['diamonds'])}"),
         blk_buttons([
             btn_cb("Spawn World (9)", "biomes:world:spawn", style="primary" if world == "spawn" else None),
-            btn_cb(f"Fantasy World (5){' 🔒' if not fant_on else ''}", "biomes:world:fantasy", style="danger" if world == "fantasy" else None),
+            btn_cb(f"Fantasy World (7){' 🔒' if not fant_on else ''}", "biomes:world:fantasy", style="danger" if world == "fantasy" else None),
         ]),
     ]
 
@@ -465,7 +517,7 @@ async def render_biomes_screen(target: Union[Message, CallbackQuery], uid: int, 
         blocks.append(blk_table([
             [rt_bold("Пушка в Fantasy"), f"{fmt_num(FANTASY_CANNON_COST_COINS)} 💰"],
             [rt_bold("Условие"), "Cave открыт" if has_cave else "Нужно открыть Cave"],
-            [rt_bold("Локации"), "Enchanted, Ancient, Samurai, Candy, Haunted"],
+            [rt_bold("Острова"), "Enchanted, Ancient, Samurai, Candy, Haunted, Hell, Heaven"],
         ]))
         blocks.append(blk_buttons([
             btn_cb(f"Открыть Fantasy ({fmt_num(FANTASY_CANNON_COST_COINS)}💰)", "biomes:unlock_fant", style="success" if has_cave else "danger"),
@@ -498,11 +550,19 @@ async def render_biomes_screen(target: Union[Message, CallbackQuery], uid: int, 
                 "Открыты" if dom_on else f"🔒 {fmt_num(DOMINUS_GATE_COST_GEMS)}💎",
                 "Dominus Egg (1B 💰)",
             ])
+        else:
+            t_rows.append([
+                rt_bold("☁️ Heaven Gate"),
+                "Открыты" if hgate_on else f"🔒 {fmt_num(HEAVEN_GATE_COST_GEMS)}💎",
+                "Нужен для Heaven Island",
+            ])
 
         blocks.append(blk_table(t_rows, headers=["Биом", "Статус", "Объект"]))
         blocks.extend(btn_rows)
         if world == "spawn" and not dom_on:
             blocks.append(blk_buttons([btn_cb(f"Открыть Dominus Gate ({fmt_num(DOMINUS_GATE_COST_GEMS)}💎)", "biomes:dom", style="danger")]))
+        if world == "fantasy" and not hgate_on:
+            blocks.append(blk_buttons([btn_cb(f"☁️ Открыть Heaven Gate ({fmt_num(HEAVEN_GATE_COST_GEMS)}💎)", "biomes:hgate", style="danger")]))
 
     blocks.append(blk_buttons([btn_cb("К фарму", "farm:home", style="success")]))
     await send_rich_screen(target, blocks)
@@ -553,11 +613,12 @@ async def cb_biomes_buy(cb: CallbackQuery) -> None:
     b = BIOME_MAP.get(bid)
     if not b:
         return
-    u = await db.get_user(cb.from_user.id)
+    uid = cb.from_user.id
+    u = await db.get_user(uid)
     unlocked = parse_json_list(u.get("unlocked_biomes_json"))
     if bid in unlocked:
-        await db.update_user(cb.from_user.id, current_biome=bid)
-        await render_biomes_screen(cb, cb.from_user.id, b["world"])
+        await db.update_user(uid, current_biome=bid)
+        await render_biomes_screen(cb, uid, b["world"])
         await cb.answer("Уже открыт")
         return
 
@@ -568,6 +629,10 @@ async def cb_biomes_buy(cb: CallbackQuery) -> None:
         await cb.answer(f"Сначала откройте {prev_b['name']}.", show_alert=True)
         return
 
+    if bid == "heaven" and int(u.get("heaven_gate") or 0) != 1:
+        await cb.answer(f"Сначала откройте ☁️ Heaven Gate ({fmt_num(HEAVEN_GATE_COST_GEMS)} 💎).", show_alert=True)
+        return
+
     cur_field = "fantasy_coins" if b["cur"] == "fantasy_coins" else "coins"
     cur_ico = "🌟" if cur_field == "fantasy_coins" else "💰"
     if int(u.get(cur_field) or 0) < b["cost"]:
@@ -576,12 +641,13 @@ async def cb_biomes_buy(cb: CallbackQuery) -> None:
 
     unlocked.append(bid)
     if cur_field == "fantasy_coins":
-        await db.add_currency(cb.from_user.id, fantasy_coins=-b["cost"])
+        await db.add_currency(uid, fantasy_coins=-b["cost"])
     else:
-        await db.add_currency(cb.from_user.id, coins=-b["cost"])
-    await db.update_user(cb.from_user.id, unlocked_biomes_json=json.dumps(unlocked), current_biome=bid)
+        await db.add_currency(uid, coins=-b["cost"])
+    await db.update_user(uid, unlocked_biomes_json=json.dumps(unlocked), current_biome=bid)
+    await db.log_player(uid, "biome", f"Открыл биом {b['name']}")
     await cb.answer(f"Открыт биом {b['name']}", show_alert=True)
-    await render_biomes_screen(cb, cb.from_user.id, b["world"])
+    await render_biomes_screen(cb, uid, b["world"])
 
 
 @router.callback_query(F.data == "biomes:unlock_fant")
@@ -605,6 +671,7 @@ async def cb_biomes_unlock_fant(cb: CallbackQuery) -> None:
     await db.add_currency(uid, coins=-FANTASY_CANNON_COST_COINS)
     await db.update_user(uid, fantasy_unlocked=1, unlocked_biomes_json=json.dumps(unlocked), current_biome="enchanted")
     await db.inc_stat_and_quest(uid, "fantasy", 1)
+    await db.log_player(uid, "biome", "Открыл Fantasy World")
     await cb.answer("Fantasy World открыт.", show_alert=True)
     await render_biomes_screen(cb, uid, "fantasy")
 
@@ -612,17 +679,40 @@ async def cb_biomes_unlock_fant(cb: CallbackQuery) -> None:
 @router.callback_query(F.data == "biomes:dom")
 async def cb_biomes_dom(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
-    u = await db.get_user(cb.from_user.id)
+    uid = cb.from_user.id
+    u = await db.get_user(uid)
     if int(u.get("dominus_gate") or 0) == 1:
         await cb.answer("Уже открыты")
         return
     if int(u["diamonds"]) < DOMINUS_GATE_COST_GEMS:
         await cb.answer(f"Нужно {fmt_num(DOMINUS_GATE_COST_GEMS)} 💎.", show_alert=True)
         return
-    await db.add_currency(cb.from_user.id, diamonds=-DOMINUS_GATE_COST_GEMS)
-    await db.update_user(cb.from_user.id, dominus_gate=1)
+    await db.add_currency(uid, diamonds=-DOMINUS_GATE_COST_GEMS)
+    await db.update_user(uid, dominus_gate=1)
+    await db.log_player(uid, "biome", "Открыл Dominus Gate (100K 💎)")
     await cb.answer("Dominus Gate открыты.", show_alert=True)
-    await render_biomes_screen(cb, cb.from_user.id, "spawn")
+    await render_biomes_screen(cb, uid, "spawn")
+
+
+@router.callback_query(F.data == "biomes:hgate")
+async def cb_biomes_hgate(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    uid = cb.from_user.id
+    u = await db.get_user(uid)
+    if int(u.get("heaven_gate") or 0) == 1:
+        await cb.answer("Уже открыты")
+        return
+    if "hell" not in set(parse_json_list(u.get("unlocked_biomes_json"))):
+        await cb.answer("Сначала откройте 🔥 Hell Island.", show_alert=True)
+        return
+    if int(u["diamonds"]) < HEAVEN_GATE_COST_GEMS:
+        await cb.answer(f"Нужно {fmt_num(HEAVEN_GATE_COST_GEMS)} 💎.", show_alert=True)
+        return
+    await db.add_currency(uid, diamonds=-HEAVEN_GATE_COST_GEMS)
+    await db.update_user(uid, heaven_gate=1)
+    await db.log_player(uid, "biome", "Открыл Heaven Gate (500K 💎)")
+    await cb.answer("☁️ Heaven Gate открыты! Теперь можно открыть Heaven Island.", show_alert=True)
+    await render_biomes_screen(cb, uid, "fantasy")
 
 
 # -------------------- ТОПЫ И РАНГИ --------------------
@@ -678,7 +768,7 @@ async def render_rank_screen(target: Union[Message, CallbackQuery], uid: int) ->
         [rt_bold("Следующий"), f"{nxt_r['ico']} {nxt_r['name']} ({fmt_num(nxt_r['need'])})" if nxt_r else "Максимальный"],
         [rt_bold("Rank Chest (6ч)"), f"+{fmt_num(cur_r['coins'])}💰 | +{fmt_num(cur_r['gems'])}💎 | +{cur_r['boosts']} буст"],
         [rt_bold("Статус"), "Готов" if cd_left <= 0 else fmt_left(cd_left)],
-        [rt_bold("VIP сундук (4ч)"), ("Готов" if vip_cd <= 0 else fmt_left(vip_cd)) if vip_on else "Нужен VIP"],
+        [rt_bold("VIP сундук (4ч)"), ("Готов (2.5K💎)" if vip_cd <= 0 else fmt_left(vip_cd)) if vip_on else "Нужен VIP"],
     ]
     blocks = [
         blk_paragraph(rt_bold("🏆 Ранги и сундуки")),
@@ -752,7 +842,7 @@ async def cb_rank_vip(cb: CallbackQuery) -> None:
     if cd > 0:
         await cb.answer(f"Готов через {fmt_left(cd)}", show_alert=True)
         return
-    gems_w = 7_000
+    gems_w = 2_500
     await db.update_user(uid, last_vip_claim=now)
     await db.add_currency(uid, diamonds=gems_w)
     await db.add_boost(uid, random.choice(list(BOOSTS_META.keys())), 1)
@@ -760,110 +850,7 @@ async def cb_rank_vip(cb: CallbackQuery) -> None:
     await render_rank_screen(cb, uid)
 
 
-# -------------------- БУСТЫ, КВЕСТЫ И ДОСТИЖЕНИЯ --------------------
-
-async def render_boosts_hub(target: Union[Message, CallbackQuery], uid: int, tab: str = "boosts") -> None:
-    if tab == "ach":
-        await render_achievements_screen(target, uid, "eggs", 0)
-        return
-    blocks: List[Dict[str, Any]] = [
-        blk_buttons([
-            btn_cb("Бусты", "bkq:tab:boosts", style="primary" if tab == "boosts" else None),
-            btn_cb("Квесты", "bkq:tab:quests", style="success" if tab == "quests" else None),
-            btn_cb("Достижения", "bkq:tab:ach", style="danger" if tab == "ach" else None),
-        ])
-    ]
-
-    if tab == "boosts":
-        bmap = await db.get_boosts(uid)
-        now = int(time.time())
-        t_rows = []
-        b_btns: List[Dict[str, Any]] = []
-        for bk, meta in BOOSTS_META.items():
-            st = bmap.get(bk, {"qty": 0, "active_until": 0})
-            left = max(0, st["active_until"] - now)
-            t_rows.append([rt_bold(meta["name"]), f"{st['qty']} шт.", fmt_left(left) if left > 0 else "выкл"])
-            b_btns.append(btn_cb(f"{meta['name'].split()[0]} ({st['qty']})", f"boost:use:{bk}", style="success" if st["qty"] > 0 else None))
-        blocks.insert(0, blk_paragraph(rt_bold("🧪 Бусты (складываются аддитивно: +0.75 + 1.0 = x2.75)")))
-        blocks.append(blk_table(t_rows, headers=["Буст", "Запас", "Таймер"]))
-        blocks.append(blk_buttons(b_btns[:2]))
-        blocks.append(blk_buttons(b_btns[2:]))
-
-    elif tab == "quests":
-        qst = await db.get_daily_quests_state(uid)
-        t_rows = []
-        q_btns: List[Dict[str, Any]] = []
-        for qk, sk, tgt, title, rg, rb in DAILY_QUESTS:
-            val, cl = qst.get(sk, (0, False))
-            st = "Сдан" if cl else ("Готов" if val >= tgt else f"{val}/{tgt}")
-            t_rows.append([rt_bold(title), st, f"+{fmt_num(rg)}💎 +{rb} буст"])
-            if (not cl) and val >= tgt:
-                q_btns.append(btn_cb(f"Сдать: {title[:16]}", f"bkq:qcl:{qk}", style="success"))
-        blocks.insert(0, blk_paragraph(rt_bold("Квесты дня")))
-        blocks.append(blk_table(t_rows, headers=["Задание", "Статус", "Награда"]))
-        if q_btns:
-            blocks.append(blk_buttons(q_btns[:2]))
-            if len(q_btns) > 2:
-                blocks.append(blk_buttons(q_btns[2:]))
-
-    else:
-        u = await db.get_user(uid)
-        done = set(parse_json_list(u.get("achievements_json")))
-        stats = parse_json_dict(u.get("stats_json"))
-        t_rows = []
-        a_btns: List[Dict[str, Any]] = []
-        for ak, sk, tgt, title, rg, rb, pid in ACHIEVEMENTS:
-            have = 1 if (sk == "fantasy" and int(u.get("fantasy_unlocked") or 0) == 1) else int(stats.get(sk, 0))
-            is_d = ak in done
-            st = "Готово" if is_d else ("Забрать" if have >= tgt else f"{min(have, tgt)}/{tgt}")
-            rew_s = f"+{fmt_num(rg)}💎" + (" + пет" if pid else f" +{rb} буст")
-            t_rows.append([rt_bold(title), st, rew_s])
-            if (not is_d) and have >= tgt:
-                a_btns.append(btn_cb(f"Забрать: {title[:15]}", f"bkq:acl:{ak}", style="success"))
-        blocks.insert(0, blk_paragraph(rt_bold(f"Достижения ({len(done)}/{len(ACHIEVEMENTS)})")))
-        blocks.append(blk_table(t_rows, headers=["Достижение", "Прогресс", "Награда"]))
-        if a_btns:
-            blocks.append(blk_buttons(a_btns[:2]))
-
-    blocks.append(blk_buttons([btn_cb("К фарму", "farm:home")]))
-    await send_rich_screen(target, blocks)
-
-
-@router.message(F.text == "🧪 Бусты / Квесты")
-@router.message(Command("boosts", "quests"))
-async def msg_bkq(m: Message, state: FSMContext) -> None:
-    await state.clear()
-    touch_player(m.from_user.id)
-    await db.ensure_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name or "")
-    await render_boosts_hub(m, m.from_user.id, "quests" if "quests" in (m.text or "") else "boosts")
-
-
-@router.callback_query(F.data.startswith("bkq:tab:"))
-async def cb_bkq_tab(cb: CallbackQuery) -> None:
-    touch_player(cb.from_user.id)
-    await render_boosts_hub(cb, cb.from_user.id, cb.data.split(":")[2])
-    await cb.answer()
-
-
-@router.callback_query(F.data.startswith("boost:use:"))
-async def cb_boost_use(cb: CallbackQuery) -> None:
-    touch_player(cb.from_user.id)
-    bk = cb.data.split(":")[2]
-    meta = BOOSTS_META.get(bk)
-    if not meta:
-        return
-    ok, msg = await db.activate_boost(cb.from_user.id, bk, meta["dur_sec"])
-    await cb.answer(msg, show_alert=not ok)
-    await render_boosts_hub(cb, cb.from_user.id, "boosts")
-
-
-@router.callback_query(F.data.startswith("bkq:qcl:"))
-async def cb_bkq_qcl(cb: CallbackQuery) -> None:
-    touch_player(cb.from_user.id)
-    _, msg = await claim_daily_quest(cb.from_user.id, cb.data.split(":")[2])
-    await cb.answer(msg, show_alert=True)
-    await render_boosts_hub(cb, cb.from_user.id, "quests")
-
+# -------------------- БУСТЫ, КВЕСТЫ И 53 ДОСТИЖЕНИЯ --------------------
 
 async def render_achievements_screen(
     target: Union[Message, CallbackQuery],
@@ -880,7 +867,6 @@ async def render_achievements_screen(
     done = set(parse_json_list(u.get("achievements_json")))
     inv_b, eq_b = get_ach_passive_bonuses(u)
 
-    # Считаем готовые к сбору по категориям и всего
     ready_by_cat: Dict[str, int] = {k: 0 for k in valid_cats}
     total_ready = 0
     for ach in ACHIEVEMENTS:
@@ -963,12 +949,96 @@ async def render_achievements_screen(
     await send_rich_screen(target, blocks)
 
 
+async def render_boosts_hub(target: Union[Message, CallbackQuery], uid: int, tab: str = "boosts") -> None:
+    if tab == "ach":
+        await render_achievements_screen(target, uid, "eggs", 0)
+        return
+
+    blocks: List[Dict[str, Any]] = [
+        blk_buttons([
+            btn_cb("Бусты", "bkq:tab:boosts", style="primary" if tab == "boosts" else None),
+            btn_cb("Квесты", "bkq:tab:quests", style="success" if tab == "quests" else None),
+            btn_cb("Достижения", "ach:cat:eggs:0"),
+        ])
+    ]
+
+    if tab == "boosts":
+        bmap = await db.get_boosts(uid)
+        now = int(time.time())
+        t_rows = []
+        b_btns: List[Dict[str, Any]] = []
+        for bk, meta in BOOSTS_META.items():
+            st = bmap.get(bk, {"qty": 0, "active_until": 0})
+            left = max(0, st["active_until"] - now)
+            t_rows.append([rt_bold(meta["name"]), f"{st['qty']} шт.", fmt_left(left) if left > 0 else "выкл"])
+            b_btns.append(btn_cb(f"{meta['name'].split()[0]} ({st['qty']})", f"boost:use:{bk}", style="success" if st["qty"] > 0 else None))
+        blocks.insert(0, blk_paragraph(rt_bold("🧪 Бусты (складываются аддитивно: +0.75 + 1.0 = x2.75)")))
+        blocks.append(blk_table(t_rows, headers=["Буст", "Запас", "Таймер"]))
+        blocks.append(blk_buttons(b_btns[:2]))
+        blocks.append(blk_buttons(b_btns[2:]))
+    else:
+        qst = await db.get_daily_quests_state(uid)
+        t_rows = []
+        q_btns: List[Dict[str, Any]] = []
+        for qk, sk, tgt, title, rg, rb in DAILY_QUESTS:
+            val, cl = qst.get(sk, (0, False))
+            st = "Сдан" if cl else ("Готов" if val >= tgt else f"{val}/{tgt}")
+            t_rows.append([rt_bold(title), st, f"+{fmt_num(rg)}💎 +{rb} буст"])
+            if (not cl) and val >= tgt:
+                q_btns.append(btn_cb(f"Сдать: {title[:16]}", f"bkq:qcl:{qk}", style="success"))
+        blocks.insert(0, blk_paragraph(rt_bold("Квесты дня")))
+        blocks.append(blk_table(t_rows, headers=["Задание", "Статус", "Награда"]))
+        if q_btns:
+            blocks.append(blk_buttons(q_btns[:2]))
+            if len(q_btns) > 2:
+                blocks.append(blk_buttons(q_btns[2:]))
+
+    blocks.append(blk_buttons([btn_cb("🎁 Free Gifts", "gft:home", style="success"), btn_cb("К фарму", "farm:home")]))
+    await send_rich_screen(target, blocks)
+
+
+@router.message(F.text == "🧪 Бусты / Квесты")
+@router.message(Command("boosts", "quests"))
+async def msg_bkq(m: Message, state: FSMContext) -> None:
+    await state.clear()
+    touch_player(m.from_user.id)
+    await db.ensure_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name or "")
+    await render_boosts_hub(m, m.from_user.id, "quests" if "quests" in (m.text or "") else "boosts")
+
+
 @router.message(Command("achievements", "ach"))
 async def cmd_achievements(m: Message, state: FSMContext) -> None:
     await state.clear()
     touch_player(m.from_user.id)
     await db.ensure_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name or "")
     await render_achievements_screen(m, m.from_user.id, "eggs", 0)
+
+
+@router.callback_query(F.data.startswith("bkq:tab:"))
+async def cb_bkq_tab(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    await render_boosts_hub(cb, cb.from_user.id, cb.data.split(":")[2])
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("boost:use:"))
+async def cb_boost_use(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    bk = cb.data.split(":")[2]
+    meta = BOOSTS_META.get(bk)
+    if not meta:
+        return
+    ok, msg = await db.activate_boost(cb.from_user.id, bk, meta["dur_sec"])
+    await cb.answer(msg, show_alert=not ok)
+    await render_boosts_hub(cb, cb.from_user.id, "boosts")
+
+
+@router.callback_query(F.data.startswith("bkq:qcl:"))
+async def cb_bkq_qcl(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    _, msg = await claim_daily_quest(cb.from_user.id, cb.data.split(":")[2])
+    await cb.answer(msg, show_alert=True)
+    await render_boosts_hub(cb, cb.from_user.id, "quests")
 
 
 @router.callback_query(F.data.startswith("ach:cat:"))
@@ -1002,7 +1072,7 @@ async def cb_bkq_acl(cb: CallbackQuery) -> None:
     touch_player(cb.from_user.id)
     _, msg = await claim_achievement(cb.from_user.id, cb.data.split(":")[2])
     await cb.answer(msg, show_alert=True)
-    await render_boosts_hub(cb, cb.from_user.id, "ach")
+    await render_achievements_screen(cb, cb.from_user.id, "eggs", 0)
 
 
 # -------------------- ПРОФИЛЬ И ПРОМОКОДЫ --------------------
@@ -1023,18 +1093,18 @@ async def render_profile_screen(target: Union[Message, CallbackQuery], uid: int)
             [rt_bold("Ранг"), f"{rk['ico']} {rk['name']}"],
             [rt_bold("Монеты"), f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])}"],
             [rt_bold("Diamonds"), f"💎 {fmt_num(u['diamonds'])}"],
-            [rt_bold("Сила команды"), f"{fmt_num(pwr)} ({sum(1 for p in all_pets if p['equipped'])}/{bon['equip_slots']})"],
+            [rt_bold("Сила команды"), f"{fmt_num(pwr)} ({sum(1 for p in all_pets if p['equipped'] and not p.get('plaza_lot_id'))}/{bon['equip_slots']})"],
             [rt_bold("Питомцы"), f"{len(all_pets)}/{bon['inv_cap']} (Huge: {huges})"],
             [rt_bold("Удача / GP / Индекс"), f"🍀 x{bon['luck_mult']:g} | {len(bon['gamepasses'])}/11 | {col_cnt}"],
         ]),
         blk_buttons([
             btn_cb("Промокод", "promo:ask", style="primary"),
-            btn_cb("Магазин", "gp:home", style="danger"),
-            btn_cb("Индекс", "idx:0"),
+            btn_cb("🎁 Free Gifts", "gft:home", style="success"),
+            btn_cb("🕵️‍♂️ Торговец", "mrc:home"),
         ]),
         blk_buttons([
-            btn_cb("Квесты", "bkq:tab:quests", style="success"),
-            btn_cb("Достижения", "bkq:tab:ach"),
+            btn_cb("🏅 Достижения", "ach:cat:eggs:0", style="primary"),
+            btn_cb("📖 Индекс", "idx:0"),
             btn_cb("📰 Обновления", "ulog:list"),
         ]),
     ]

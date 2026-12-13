@@ -1,4 +1,4 @@
-"""Расширенная Админ-панель PSX v2.3 (Канон 2021, Admin Abuse, Игроки, Промо, /updatelog, Бэкап и Сброс БД)."""
+"""Админ-панель PSX v1.1: Admin Abuse, Торговец, Логи игроков, Игроки, Промо, /updatelog, Бэкап и Сброс БД."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
@@ -22,6 +22,7 @@ import config
 from data_world import ALL_HUGE_IDS, BIOMES, BOOSTS_META, EXCLUSIVE_SHOP, GAMEPASSES, PETS, fmt_left, fmt_num
 from database import db
 from engine import (
+    _roll_enchants_for_pet,
     get_online_uids,
     get_playing_count,
     get_server_boosts,
@@ -49,6 +50,7 @@ async def render_admin_home(target: Union[Message, CallbackQuery], uid: int) -> 
     st = await db.get_global_stats()
     srv = get_server_boosts()
     sboss = await db.get_active_server_boss()
+    visit, _ = await db.get_or_spawn_merchant(force=False)
     maint = db.cfg_int("maintenance") == 1
     role = "Владелец" if uid == config.OWNER_ID else "Админ"
 
@@ -57,9 +59,9 @@ async def render_admin_home(target: Union[Message, CallbackQuery], uid: int) -> 
         blk_table([
             [rt_bold("Онлайн / Визиты"), f"{get_playing_count()} (10м) | {db.cfg_int('visits'):,}"],
             [rt_bold("Игроки / Fantasy"), f"{st['users']} | {st['fantasy_users']} в Fantasy"],
-            [rt_bold("Петы / Huge"), f"{st['pets']:,} | {st['huges']:,} Huge"],
+            [rt_bold("Петы / Huge / Плаза"), f"{st['pets']:,} | {st['huges']:,} Huge | {st.get('plaza_lots', 0)} лотов"],
             [rt_bold("Бусты сервера"), f"🍀x{srv['luck']:g} | 💰x{srv['coins']:g} | 💎x{srv['gems']:g}"],
-            [rt_bold("Серверный Босс"), f"{sboss['name']} ({fmt_num(sboss['cur_hp'])})" if sboss else "Нет"],
+            [rt_bold("Босс / Торговец"), f"{sboss['name'][:14] if sboss else 'Нет'} | {'🟢 Тут' if visit else '⚪️ Нет'}"],
             [rt_bold("Техработы"), "Включены" if maint else "Выключены"],
         ]),
         blk_buttons([
@@ -68,10 +70,11 @@ async def render_admin_home(target: Union[Message, CallbackQuery], uid: int) -> 
         ]),
         blk_buttons([
             btn_cb("🔍 Найти игрока", "adm:ufind", style="primary"),
-            btn_cb("🎟 Промокоды", "adm:promos"),
+            btn_cb("📊 Логи игроков", "adm:plogs:all", style="primary"),
         ]),
         blk_buttons([
-            btn_cb("⚙️ Система / БД / Логи", "adm:sys", style="primary"),
+            btn_cb("🎟 Промокоды", "adm:promos"),
+            btn_cb("⚙️ Система / БД", "adm:sys"),
         ]),
     ]
     await send_rich_screen(target, blocks)
@@ -82,13 +85,15 @@ async def render_adm_abuse(target: Union[Message, CallbackQuery]) -> None:
     dur = max(5, db.cfg_int("abuse_dur_min"))
     onl = get_playing_count()
     sboss = await db.get_active_server_boss()
+    visit, wait_s = await db.get_or_spawn_merchant(force=False)
+    mrc_s = f"🟢 Тут ({fmt_left(int(visit['ends_at']) - int(time.time()))})" if visit else f"через {fmt_left(wait_s)}"
 
     blocks = [
         blk_paragraph(rt_bold(f"Admin Abuse (онлайн: {onl} | {dur}м)")),
         blk_table([
             [rt_bold("Luck"), f"+{srv['luck'] - 1.0:g} ({fmt_left(srv['luck_left'])})"],
             [rt_bold("Coins / Gems"), f"x{srv['coins']:g} ({fmt_left(srv['coins_left'])}) | x{srv['gems']:g} ({fmt_left(srv['gems_left'])})"],
-            [rt_bold("Босс"), f"{sboss['name']} ({fmt_num(sboss['cur_hp'])})" if sboss else "Нет"],
+            [rt_bold("Босс / Торговец"), f"{sboss['name'][:14] if sboss else 'Нет'} | {mrc_s}"],
         ]),
         blk_buttons([
             btn_cb(f"{'• ' if dur == m else ''}{m}м", f"adm:adur:{m}", style="primary" if dur == m else None)
@@ -100,25 +105,64 @@ async def render_adm_abuse(target: Union[Message, CallbackQuery]) -> None:
             btn_cb("Coins x3", "adm:sb:coins:3", style="primary"),
         ]),
         blk_buttons([
-            btn_cb("Gems x3", "adm:sb:gems:3", style="primary"),
+            btn_cb("Gems x2", "adm:sb:gems:2", style="primary"),
             btn_cb("Комбо x3", "adm:sb:all:3", style="danger"),
             btn_cb("Сброс бустов", "adm:sb:clear:0"),
         ]),
         blk_buttons([
-            btn_cb("+15K💎 онлайн", "adm:odrop:gems:15000", style="primary"),
+            btn_cb("+5K💎 онлайн", "adm:odrop:gems:5000", style="primary"),
             btn_cb("+2 буста онлайн", "adm:odrop:boosts:2", style="success"),
             btn_cb("Huge Cat 1 счастл.", "adm:odrop:huge1:1", style="danger"),
         ]),
         blk_buttons([
-            btn_cb("Босс 25M HP", "adm:sboss:spawn", style="danger"),
-            btn_cb("Босс 500M HP", "adm:sboss:ancient", style="danger"),
-            btn_cb("Босс 5B HP", "adm:sboss:haunted", style="danger"),
+            btn_cb("Босс 50M HP", "adm:sboss:spawn", style="danger"),
+            btn_cb("Босс 15B HP", "adm:sboss:haunted", style="danger"),
+            btn_cb("Босс 120B HP", "adm:sboss:heaven", style="danger"),
         ]),
         blk_buttons([
+            btn_cb("🕵️‍♂️ Призвать Торговца", "adm:mrc_spawn", style="success"),
             btn_cb("Анонс онлайну", "adm:oann", style="primary"),
-            btn_cb("Назад", "adm:home"),
         ]),
+        blk_buttons([btn_cb("Назад", "adm:home")]),
     ]
+    await send_rich_screen(target, blocks)
+
+
+async def render_adm_player_logs(
+    target: Union[Message, CallbackQuery],
+    flt: str = "all",
+    only_uid: Optional[int] = None,
+) -> None:
+    ev_type = None if flt == "all" else flt
+    rows_db = await db.get_player_logs(uid=only_uid, event_type=ev_type, limit=14)
+    t_rows = []
+    for r in rows_db:
+        dt = datetime.fromtimestamp(int(r["created_at"])).strftime("%d.%m %H:%M")
+        who = str(r.get("full_name") or r["user_id"])[:12]
+        t_rows.append([dt, rt_bold(f"[{r['event_type']}] {who}"), str(r["details"])[:46]])
+    if not t_rows:
+        t_rows.append(["-", "-", "Событий пока нет"])
+
+    title = f"📊 Логи игрока {only_uid}" if only_uid else f"📊 Логи игроков ({flt})"
+    blocks: List[Dict[str, Any]] = [
+        blk_paragraph(rt_bold(title)),
+    ]
+    if not only_uid:
+        blocks.append(blk_buttons([
+            btn_cb("Все", "adm:plogs:all", style="primary" if flt == "all" else None),
+            btn_cb("🛡 Макросы", "adm:plogs:macro", style="danger" if flt == "macro" else None),
+            btn_cb("🏛 Плаза", "adm:plogs:plaza", style="success" if flt == "plaza" else None),
+        ]))
+        blocks.append(blk_buttons([
+            btn_cb("🧬 Fusing", "adm:plogs:fuse", style="primary" if flt == "fuse" else None),
+            btn_cb("👑 Huge", "adm:plogs:huge", style="danger" if flt == "huge" else None),
+            btn_cb("🗺 Биомы", "adm:plogs:biome", style="primary" if flt == "biome" else None),
+        ]))
+    blocks.append(blk_table(t_rows, headers=["Время", "Игрок", "Событие"]))
+    if only_uid:
+        blocks.append(blk_buttons([btn_cb("Назад к игроку", f"adm:u:{only_uid}", style="primary")]))
+    else:
+        blocks.append(blk_buttons([btn_cb("🔄 Обновить", f"adm:plogs:{flt}"), btn_cb("Назад", "adm:home")]))
     await send_rich_screen(target, blocks)
 
 
@@ -174,13 +218,13 @@ async def render_adm_user_card(target: Union[Message, CallbackQuery], tuid: int,
         blk_table([
             [rt_bold("Баланс"), f"💰 {fmt_num(u['coins'])} | 🌟 {fmt_num(u['fantasy_coins'])} | 💎 {fmt_num(u['diamonds'])}"],
             [rt_bold("Сила / Петы"), f"{fmt_num(u['team_power_cached'])} | {len(all_pets)} шт. (Huge: {huges})"],
-            [rt_bold("GP / Fantasy"), f"{len(gps)}/11 | {'Открыт' if u.get('fantasy_unlocked') else 'Закрыт'}"],
+            [rt_bold("GP / Миры"), f"{len(gps)}/11 | Fantasy: {'да' if u.get('fantasy_unlocked') else 'нет'} | HeavenGate: {'да' if u.get('heaven_gate') else 'нет'}"],
             [rt_bold("Статус"), f"{'Админ' if u['is_admin'] else 'Игрок'} | {'Бан' if u['is_banned'] else 'Активен'}"],
         ]),
         blk_buttons([
             btn_cb("+10M💰", f"adm:ug:{tuid}:coins:10000000", style="success"),
             btn_cb("+1B💰", f"adm:ug:{tuid}:coins:1000000000", style="success"),
-            btn_cb("+10M🌟", f"adm:ug:{tuid}:fcoins:10000000", style="primary"),
+            btn_cb("+50M🌟", f"adm:ug:{tuid}:fcoins:50000000", style="primary"),
         ]),
         blk_buttons([
             btn_cb("+100K💎", f"adm:ug:{tuid}:gems:100000", style="primary"),
@@ -190,6 +234,7 @@ async def render_adm_user_card(target: Union[Message, CallbackQuery], tuid: int,
         blk_buttons([
             btn_cb("Выдать пета", f"adm:upetm:{tuid}", style="danger"),
             btn_cb("Геймпассы (11)", f"adm:ugp:{tuid}", style="primary"),
+            btn_cb("📊 Логи игрока", f"adm:plogu:{tuid}"),
         ]),
         blk_buttons([
             btn_cb("Открыть все миры", f"adm:uunlock:{tuid}", style="success"),
@@ -207,20 +252,20 @@ async def render_adm_user_card(target: Union[Message, CallbackQuery], tuid: int,
 async def render_adm_user_pets_menu(target: Union[Message, CallbackQuery], tuid: int) -> None:
     blocks = [
         blk_paragraph(rt_bold(f"Выдача питомца игроку {tuid}")),
-        blk_paragraph(rt_italic("Канон 2021 (Update 0-2): OG Huge Cat, 3 волны Exclusive Shop и топ стат-петы.")),
+        blk_paragraph(rt_italic("v1.1: OG Huge Cat, Exclusive Shop (Волны 1-4) и топ мифики Hell/Heaven.")),
         blk_buttons([
             btn_cb("Huge Cat", f"adm:upet:{tuid}:huge_cat:normal", style="danger"),
-            btn_cb("Storm Wolf (1.5M)", f"adm:upet:{tuid}:ex_storm_wolf:normal", style="primary"),
+            btn_cb("Wyvern (6.5M)", f"adm:upet:{tuid}:ex_wyvern:normal", style="primary"),
         ]),
         blk_buttons([
-            btn_cb("Dominus Astra", f"adm:upet:{tuid}:ex_dominus_astra:normal", style="primary"),
-            btn_cb("Galaxy Dragon", f"adm:upet:{tuid}:ex_galaxy_dragon:normal", style="primary"),
-            btn_cb("Mushroom King", f"adm:upet:{tuid}:ex_mushroom_king:normal", style="success"),
+            btn_cb("Storm Wolf", f"adm:upet:{tuid}:ex_storm_wolf:normal", style="primary"),
+            btn_cb("Valkyrie", f"adm:upet:{tuid}:ex_valkyrie:normal", style="primary"),
+            btn_cb("Gargoyle", f"adm:upet:{tuid}:ex_gargoyle:normal", style="success"),
         ]),
         blk_buttons([
-            btn_cb("RB Domortuus", f"adm:upet:{tuid}:domortuus:rainbow", style="success"),
-            btn_cb("RB Samurai Drag", f"adm:upet:{tuid}:samurai_dragon:rainbow", style="primary"),
-            btn_cb("RB Phantom Wolf", f"adm:upet:{tuid}:phantom_wolf:rainbow", style="danger"),
+            btn_cb("RB Phantom Wolf", f"adm:upet:{tuid}:phantom_wolf:rainbow", style="primary"),
+            btn_cb("RB Empyrean Drg", f"adm:upet:{tuid}:empyrean_dragon:rainbow", style="danger"),
+            btn_cb("RB Angelus", f"adm:upet:{tuid}:angelus:rainbow", style="danger"),
         ]),
         blk_buttons([btn_cb("Назад", f"adm:u:{tuid}")]),
     ]
@@ -328,6 +373,32 @@ async def cb_adm_abuse(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
+@router.callback_query(F.data == "adm:mrc_spawn")
+async def cb_adm_mrc_spawn(cb: CallbackQuery) -> None:
+    if not await db.is_admin(cb.from_user.id):
+        return
+    await db.get_or_spawn_merchant(force=True)
+    await db.log_admin(cb.from_user.id, "Призвал Traveling Merchant на 10 мин")
+    await cb.answer("🕵️‍♂️ Торговец призван на 10 минут!", show_alert=True)
+    await render_adm_abuse(cb)
+
+
+@router.callback_query(F.data.startswith("adm:plogs:"))
+async def cb_adm_plogs(cb: CallbackQuery) -> None:
+    if not await db.is_admin(cb.from_user.id):
+        return
+    await render_adm_player_logs(cb, cb.data.split(":")[2], None)
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("adm:plogu:"))
+async def cb_adm_plogu(cb: CallbackQuery) -> None:
+    if not await db.is_admin(cb.from_user.id):
+        return
+    await render_adm_player_logs(cb, "all", int(cb.data.split(":")[2]))
+    await cb.answer()
+
+
 @router.callback_query(F.data.startswith("adm:adur:"))
 async def cb_adm_adur(cb: CallbackQuery) -> None:
     if not await db.is_admin(cb.from_user.id):
@@ -409,12 +480,12 @@ async def cb_adm_sboss(cb: CallbackQuery) -> None:
         return
     preset = cb.data.split(":")[2]
     dur = max(15, db.cfg_int("abuse_dur_min"))
-    if preset == "ancient":
-        nm, hp, rg = "Ancient Relic Boss", 500_000_000, 18_000
+    if preset == "heaven":
+        nm, hp, rg = "Heaven Seraph Chest", 120_000_000_000, 18_000
     elif preset == "haunted":
-        nm, hp, rg = "Haunted Overlord", 5_000_000_000, 32_000
+        nm, hp, rg = "Haunted Overlord", 15_000_000_000, 12_000
     else:
-        nm, hp, rg = "Giant Diamond Chest", 25_000_000, 10_000
+        nm, hp, rg = "Giant Diamond Chest", 50_000_000, 5_000
     bid = await db.spawn_server_boss(nm, hp, rg, "huge_cat", dur)
     await db.log_admin(cb.from_user.id, f"Заспавнил Босса #{bid}: {nm}")
     await cb.answer(f"Босс {nm} на {dur}м", show_alert=True)
@@ -561,7 +632,6 @@ async def cb_adm_upet(cb: CallbackQuery) -> None:
         return
     ench = EXCLUSIVE_SHOP[pid]["enchants"] if pid in EXCLUSIVE_SHOP else ""
     if PETS[pid]["rar"] == "mythical":
-        from engine import _roll_enchants_for_pet
         ench = _roll_enchants_for_pet("mythical")
     _, sn = await db.add_pet(tuid, pid, tier, is_shiny=0, enchant=ench)
     await sync_team_power_cache(tuid)
@@ -614,9 +684,15 @@ async def cb_adm_uunlock(cb: CallbackQuery) -> None:
         return
     tuid = int(cb.data.split(":")[2])
     all_bids = [b["id"] for b in BIOMES]
-    await db.update_user(tuid, unlocked_biomes_json=json.dumps(all_bids), dominus_gate=1, fantasy_unlocked=1)
-    await db.log_admin(cb.from_user.id, f"Открыл все миры игроку {tuid}")
-    await cb.answer("Открыты все 14 биомов, Dominus Gate и Fantasy World", show_alert=True)
+    await db.update_user(
+        tuid,
+        unlocked_biomes_json=json.dumps(all_bids),
+        dominus_gate=1,
+        heaven_gate=1,
+        fantasy_unlocked=1,
+    )
+    await db.log_admin(cb.from_user.id, f"Открыл все 16 биомов и врата игроку {tuid}")
+    await cb.answer("Открыты все 16 биомов, Dominus Gate, Heaven Gate и Fantasy World", show_alert=True)
     await render_adm_user_card(cb, tuid, cb.from_user.id)
 
 
@@ -716,7 +792,7 @@ async def fsm_adm_pnew(m: Message, state: FSMContext) -> None:
         val = int(parts[2])
         lim = int(parts[3]) if len(parts) > 3 else 0
     except Exception:
-        await m.answer("Формат: <code>PSX2026 diamonds 10000 0</code>", parse_mode="HTML")
+        await m.answer("Формат: <code>PSX2026 diamonds 5000 0</code>", parse_mode="HTML")
         return
     await db.create_promo(code, kind, val, lim)
     await db.log_admin(m.from_user.id, f"Создал промокод {code} ({val} {kind})")
@@ -737,7 +813,7 @@ async def cb_adm_ulog_new(cb: CallbackQuery, state: FSMContext) -> None:
         return
     await state.set_state(AdminFSM.new_ulog)
     await cb.message.answer(
-        "Введите запись для /updatelog в формате:\n<code>v2.4 | Заголовок | Текст изменений</code>",
+        "Введите запись для /updatelog в формате:\n<code>v1.2 | Заголовок | Текст изменений</code>",
         parse_mode="HTML",
     )
     await cb.answer()
@@ -750,7 +826,7 @@ async def fsm_adm_ulog_new(m: Message, state: FSMContext) -> None:
     await state.clear()
     parts = [x.strip() for x in (m.text or "").split("|", 2)]
     if len(parts) < 3 or not parts[0] or not parts[2]:
-        await m.answer("Формат: <code>v2.4 | Заголовок | Текст изменений</code>", parse_mode="HTML")
+        await m.answer("Формат: <code>v1.2 | Заголовок | Текст изменений</code>", parse_mode="HTML")
         return
     await db.add_update_log(parts[0], parts[1], parts[2])
     await db.log_admin(m.from_user.id, f"Добавил апдейт-лог {parts[0]}")
@@ -837,7 +913,7 @@ async def cb_adm_wipe_ask(cb: CallbackQuery) -> None:
         return
     await send_rich_screen(cb, [
         blk_paragraph(rt_bold("Подтверждение сброса БД")),
-        blk_paragraph("Будут удалены все игроки, питомцы, балансы, Exist-счётчики, бусты и боссы. История обновлений и промокоды сохранятся."),
+        blk_paragraph("Будут удалены все игроки, питомцы, балансы, Плаза, Exist-счётчики, бусты и логи. История обновлений и промокоды сохранятся."),
         blk_buttons([
             btn_cb("Подтвердить полный сброс", "adm:wipe_confirm", style="danger"),
             btn_cb("Отмена", "adm:sys", style="primary"),

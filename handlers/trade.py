@@ -1,4 +1,4 @@
-"""Безопасный P2P-трейд v2.3 (питомцы + 💎 Diamonds, двойное подтверждение)."""
+"""Безопасный P2P-трейд v1.1 + обработка кнопки главного меню «🏛 Плаза и Трейд»."""
 
 from __future__ import annotations
 
@@ -66,15 +66,15 @@ async def render_trade_hub(target: Union[Message, CallbackQuery], uid: int) -> N
         t_rows.append(["-", "Нет активных сделок", "-"])
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold("🤝 Трейд")),
-        blk_paragraph(rt_italic("Обмен питомцами и гемами. Надетые и закрытые замком петы не отображаются.")),
+        blk_paragraph(rt_bold("🤝 P2P Трейд")),
+        blk_paragraph(rt_italic("Прямой обмен питомцами и гемами. Надетые, под замком и выставленные на Плазе петы скрыты.")),
         blk_table(t_rows, headers=["ID", "Партнёр", "Статус"]),
         *btn_rows,
         blk_buttons([
-            btn_cb("Новый трейд", "tr:new", style="success"),
-            btn_cb("Обновить", "tr:home"),
+            btn_cb("➕ Новый трейд", "tr:new", style="success"),
+            btn_cb("🏛 Trading Plaza", "plz:home", style="primary"),
         ]),
-        blk_buttons([btn_cb("К фарму", "farm:home")]),
+        blk_buttons([btn_cb("🔄 Обновить", "tr:home"), btn_cb("К фарму", "farm:home")]),
     ]
     await send_rich_screen(target, blocks)
 
@@ -138,7 +138,10 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
     chosen: List[int] = tr["p1"] if s == 1 else tr["p2"]
     all_pets = await db.get_pets(uid)
     top4_avg = calc_top4_stat_avg(all_pets)
-    avail = [p for p in all_pets if int(p["equipped"]) == 0 and int(p["is_locked"]) == 0]
+    avail = [
+        p for p in all_pets
+        if int(p["equipped"]) == 0 and int(p["is_locked"]) == 0 and not p.get("plaza_lot_id")
+    ]
     avail.sort(key=lambda p: calc_pet_power(p, top4_avg), reverse=True)
 
     per = 7
@@ -178,6 +181,15 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
         blk_buttons(nav),
         blk_buttons([btn_cb("Назад в трейд", f"tr:room:{tid}", style="primary")]),
     ])
+
+
+@router.message(F.text == "🏛 Плаза и Трейд")
+async def msg_plaza_and_trade(m: Message, state: FSMContext) -> None:
+    from handlers.plaza_events import render_plaza_home
+    await state.clear()
+    touch_player(m.from_user.id)
+    await db.ensure_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name or "")
+    await render_plaza_home(m, m.from_user.id, "all", 0)
 
 
 @router.message(F.text == "🤝 Трейд")

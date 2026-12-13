@@ -1,4 +1,4 @@
-"""Магазин PSX v2.3: 11 Геймпассов и 3 волны Exclusive Shop 2021 (9 петов с фиксированным уроном)."""
+"""Магазин PSX v1.1: 11 Геймпассов (новые цены в 💎) и 4 волны Exclusive Shop (12 петов)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,14 @@ from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
 from data_world import ENCHANTS, EXCLUSIVE_SHOP, GAMEPASSES, PETS, fmt_num, parse_pet_enchants
 from database import db
-from engine import get_player_bonuses, has_gp, parse_json_list, sync_team_power_cache, touch_player
+from engine import (
+    check_exclusive_gem_req,
+    get_player_bonuses,
+    has_gp,
+    parse_json_list,
+    sync_team_power_cache,
+    touch_player,
+)
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
 
 router = Router()
@@ -121,12 +128,13 @@ async def render_exclusive_shop(target: Union[Message, CallbackQuery], uid: int,
     for ex_id in chunk:
         m = EXCLUSIVE_SHOP[ex_id]
         pw_s = fmt_num(PETS[ex_id]["power"])
+        gem_ok, _ = check_exclusive_gem_req(u, ex_id)
         t_rows.append([
             rt_bold(f"🩷 {m['name']} ({pw_s})"),
             m["wave"],
-            f"⭐ {m['stars']} / 💎 {fmt_num(m['gems'])}",
+            f"⭐ {m['stars']} / {'💎' if gem_ok else '🔒'} {fmt_num(m['gems'])}",
         ])
-        buf.append(btn_cb(f"{m['ico']} {m['name']}", f"ex:v:{ex_id}:{page}", style="primary"))
+        buf.append(btn_cb(f"{m['ico']} {m['name']}", f"ex:v:{ex_id}:{page}", style="primary" if gem_ok else None))
         if len(buf) == 2:
             btn_rows.append(blk_buttons(buf))
             buf = []
@@ -141,8 +149,8 @@ async def render_exclusive_shop(target: Union[Message, CallbackQuery], uid: int,
         nav.append(btn_cb("➡️", f"shop:tab:ex:{page + 1}"))
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold("🛒 Exclusive Shop 2021 (Волны 1-3)")),
-        blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])} | Фикс. урон и чары (без машин/переролла)"),
+        blk_paragraph(rt_bold("🛒 Exclusive Shop 2021 (Волны 1-4)")),
+        blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])} | Покупка за 💎 открывается по мере прогресса биомов"),
         blk_buttons([
             btn_cb("🎫 Геймпассы", "shop:tab:gp:0"),
             btn_cb(f"🩷 Exclusive Shop ({len(EX_KEYS)})", "shop:tab:ex:0", style="danger"),
@@ -165,24 +173,30 @@ async def render_exclusive_detail(target: Union[Message, CallbackQuery], uid: in
     ench_s = ", ".join(f"{ENCHANTS[k]['ico']} {ENCHANTS[k]['name']}" for k in eks) if eks else "-"
     ex_cnt = await db.get_exist_count(ex_id, "normal")
     base_pw = fmt_num(PETS[ex_id]["power"])
+    gem_ok, gem_err = check_exclusive_gem_req(u, ex_id)
 
     rows = [
         [rt_bold("Питомец"), f"🩷 {m['ico']} {m['name']} ({m['wave']})"],
         [rt_bold("Фикс. сила"), f"{base_pw} (без скейлинга, 2021)"],
         [rt_bold("Родные чары"), ench_s],
         [rt_bold("Exist"), f"{ex_cnt:,}"],
-        [rt_bold("Stars"), f"⭐ {m['stars']} Telegram Stars"],
-        [rt_bold("Diamonds"), f"💎 {fmt_num(m['gems'])} (есть {fmt_num(u['diamonds'])})"],
+        [rt_bold("Stars"), f"⭐ {m['stars']} Telegram Stars (доступно сразу)"],
+        [rt_bold("Diamonds"), f"💎 {fmt_num(m['gems'])} ({'доступно' if gem_ok else '🔒 ' + m.get('req_lbl', '')})"],
     ]
-    blocks = [
+    buy_btns = [btn_cb(f"⭐ Купить ({m['stars']})", f"ex:buys:{ex_id}", style="danger")]
+    if gem_ok:
+        buy_btns.append(btn_cb(f"💎 Купить ({fmt_num(m['gems'])})", f"ex:buyg:{ex_id}:{back_page}", style="success"))
+    else:
+        buy_btns.append(btn_cb(f"🔒 За 💎 ({m.get('req_lbl', '')})", f"ex:buyg:{ex_id}:{back_page}"))
+
+    blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold(f"🩷 {m['name']}")),
         blk_table(rows),
-        blk_buttons([
-            btn_cb(f"⭐ Купить ({m['stars']})", f"ex:buys:{ex_id}", style="danger"),
-            btn_cb(f"💎 Купить ({fmt_num(m['gems'])})", f"ex:buyg:{ex_id}:{back_page}", style="success"),
-        ]),
-        blk_buttons([btn_cb("Назад", f"shop:tab:ex:{back_page}")]),
     ]
+    if not gem_ok and gem_err:
+        blocks.append(blk_paragraph(rt_italic(gem_err)))
+    blocks.append(blk_buttons(buy_btns))
+    blocks.append(blk_buttons([btn_cb("Назад", f"shop:tab:ex:{back_page}")]))
     await send_rich_screen(target, blocks)
 
 
@@ -271,6 +285,7 @@ async def cb_gp_buy_gems(cb: CallbackQuery) -> None:
     await db.add_currency(uid, diamonds=-cost)
     await db.grant_gamepass(uid, gk)
     await sync_team_power_cache(uid)
+    await db.log_player(uid, "shop", f"Купил GP {m['name']} за {fmt_num(cost)}💎")
     await cb.answer(f"Куплено: {m['name']}", show_alert=True)
     await render_gamepass_detail(cb, uid, gk, int(p_s))
 
@@ -287,6 +302,10 @@ async def cb_ex_buy_gems(cb: CallbackQuery) -> None:
         return
     uid = cb.from_user.id
     u = await db.get_user(uid)
+    gem_ok, gem_err = check_exclusive_gem_req(u, ex_id)
+    if not gem_ok:
+        await cb.answer(gem_err, show_alert=True)
+        return
     all_pets = await db.get_pets(uid)
     col_cnt = len(await db.get_collection_entries(uid))
     bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
@@ -300,6 +319,7 @@ async def cb_ex_buy_gems(cb: CallbackQuery) -> None:
     await db.add_currency(uid, diamonds=-cost)
     _, sn = await db.add_pet(uid, ex_id, "normal", enchant=m["enchants"])
     await sync_team_power_cache(uid)
+    await db.log_player(uid, "shop", f"Купил Exclusive {m['name']} #{sn:04d} за {fmt_num(cost)}💎")
     await cb.answer(f"Куплен {m['name']} #{sn:04d}", show_alert=True)
     await render_exclusive_detail(cb, uid, ex_id, back_p)
 
@@ -407,6 +427,7 @@ async def on_shop_successful_payment(m: Message) -> None:
         await db.grant_gamepass(uid, key)
         await sync_team_power_cache(uid)
         await db.log_admin(uid, f"Купил GP {meta['name']} за {sp.total_amount} Stars")
+        await db.log_player(uid, "shop", f"Купил GP {meta['name']} за {sp.total_amount} ⭐")
         await send_rich_screen(m, [
             blk_paragraph(rt_bold(f"Геймпасс {meta['name']} активирован")),
             blk_table([
@@ -420,6 +441,7 @@ async def on_shop_successful_payment(m: Message) -> None:
         _, sn = await db.add_pet(uid, key, "normal", enchant=meta["enchants"])
         await sync_team_power_cache(uid)
         await db.log_admin(uid, f"Купил Exclusive {meta['name']} за {sp.total_amount} Stars")
+        await db.log_player(uid, "shop", f"Купил Exclusive {meta['name']} за {sp.total_amount} ⭐")
         await send_rich_screen(m, [
             blk_paragraph(rt_bold(f"Получен {meta['name']} #{sn:04d}")),
             blk_table([
