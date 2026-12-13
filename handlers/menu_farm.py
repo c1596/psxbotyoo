@@ -17,6 +17,9 @@ from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardM
 import config
 from data_world import (
     ACHIEVEMENTS,
+    ACH_CATEGORIES,
+    ACH_DIFFICULTIES,
+    fmt_ach_reward,
     BIOME_MAP,
     BOOSTS_META,
     DAILY_QUESTS,
@@ -36,6 +39,9 @@ from engine import (
     GOLDEN_SURPRISE_READY,
     calc_team_power,
     claim_achievement,
+    claim_all_achievements,
+    get_ach_passive_bonuses,
+    get_ach_progress_val,
     claim_afk_farm,
     claim_daily_quest,
     claim_golden_surprise_chest,
@@ -757,6 +763,9 @@ async def cb_rank_vip(cb: CallbackQuery) -> None:
 # -------------------- БУСТЫ, КВЕСТЫ И ДОСТИЖЕНИЯ --------------------
 
 async def render_boosts_hub(target: Union[Message, CallbackQuery], uid: int, tab: str = "boosts") -> None:
+    if tab == "ach":
+        await render_achievements_screen(target, uid, "eggs", 0)
+        return
     blocks: List[Dict[str, Any]] = [
         blk_buttons([
             btn_cb("Бусты", "bkq:tab:boosts", style="primary" if tab == "boosts" else None),
@@ -854,6 +863,138 @@ async def cb_bkq_qcl(cb: CallbackQuery) -> None:
     _, msg = await claim_daily_quest(cb.from_user.id, cb.data.split(":")[2])
     await cb.answer(msg, show_alert=True)
     await render_boosts_hub(cb, cb.from_user.id, "quests")
+
+
+async def render_achievements_screen(
+    target: Union[Message, CallbackQuery],
+    uid: int,
+    cat: str = "eggs",
+    page: int = 0,
+) -> None:
+    valid_cats = [k for k, _ in ACH_CATEGORIES]
+    if cat not in valid_cats:
+        cat = "eggs"
+
+    u = await db.get_user(uid)
+    all_pets = await db.get_pets(uid)
+    done = set(parse_json_list(u.get("achievements_json")))
+    inv_b, eq_b = get_ach_passive_bonuses(u)
+
+    # Считаем готовые к сбору по категориям и всего
+    ready_by_cat: Dict[str, int] = {k: 0 for k in valid_cats}
+    total_ready = 0
+    for ach in ACHIEVEMENTS:
+        if ach["id"] not in done and get_ach_progress_val(u, ach["stat"], all_pets) >= int(ach["target"]):
+            ready_by_cat[ach["cat"]] += 1
+            total_ready += 1
+
+    cat_items = [a for a in ACHIEVEMENTS if a["cat"] == cat]
+    per = 7
+    tp = max(1, (len(cat_items) + per - 1) // per)
+    page = max(0, min(page, tp - 1))
+    chunk = cat_items[page * per : (page + 1) * per]
+
+    t_rows = []
+    claim_btns: List[Dict[str, Any]] = []
+    for ach in chunk:
+        aid = ach["id"]
+        is_d = aid in done
+        have = get_ach_progress_val(u, ach["stat"], all_pets)
+        tgt = int(ach["target"])
+        d_ico, d_lbl = ACH_DIFFICULTIES.get(ach["diff"], ("🔵", "Easy"))
+        st = "✅" if is_d else ("🎁" if have >= tgt else f"{min(have, tgt)}/{tgt}")
+        t_rows.append([
+            rt_bold(f"{d_ico} {ach['name']} ({d_lbl})"),
+            st,
+            fmt_ach_reward(ach),
+        ])
+        if (not is_d) and have >= tgt:
+            claim_btns.append(btn_cb(f"🎁 {ach['name'][:16]}", f"ach:cl:{aid}:{cat}:{page}", style="success"))
+
+    bonus_parts: List[str] = []
+    if inv_b:
+        bonus_parts.append(f"+{inv_b}🎒 инв.")
+    if eq_b:
+        bonus_parts.append(f"+{eq_b}🐾 слот")
+    bonus_line = (" | Бонусы: " + ", ".join(bonus_parts)) if bonus_parts else ""
+    cat_title = dict(ACH_CATEGORIES).get(cat, cat)
+
+    cat_btns = [
+        btn_cb(
+            f"{lbl}{' ●' if ready_by_cat[k] > 0 else ''}",
+            f"ach:cat:{k}:0",
+            style="primary" if k == cat else ("success" if ready_by_cat[k] > 0 else None),
+        )
+        for k, lbl in ACH_CATEGORIES
+    ]
+
+    blocks: List[Dict[str, Any]] = [
+        blk_paragraph(rt_bold(f"🏅 Достижения ({len(done)}/{len(ACHIEVEMENTS)}) | {cat_title}")),
+        blk_paragraph(f"Готово к сбору: {total_ready}{bonus_line}"),
+        blk_buttons([
+            btn_cb("Бусты", "bkq:tab:boosts"),
+            btn_cb("Квесты", "bkq:tab:quests"),
+            btn_cb("Достижения", "ach:cat:eggs:0", style="danger"),
+        ]),
+        blk_buttons(cat_btns[:3]),
+        blk_buttons(cat_btns[3:]),
+        blk_table(t_rows, headers=["Достижение", "Прогресс", "Награда"]),
+    ]
+
+    if total_ready > 0:
+        blocks.append(blk_buttons([
+            btn_cb(f"🎁 Забрать все готовые ({total_ready})", f"ach:clall:{cat}:{page}", style="success"),
+        ]))
+    if claim_btns:
+        blocks.append(blk_buttons(claim_btns[:2]))
+        if len(claim_btns) > 2:
+            blocks.append(blk_buttons(claim_btns[2:4]))
+
+    if tp > 1:
+        nav: List[Dict[str, Any]] = []
+        if page > 0:
+            nav.append(btn_cb("⬅️", f"ach:cat:{cat}:{page - 1}"))
+        nav.append(btn_cb(f"{page + 1}/{tp}", "noop"))
+        if page < tp - 1:
+            nav.append(btn_cb("➡️", f"ach:cat:{cat}:{page + 1}"))
+        blocks.append(blk_buttons(nav))
+
+    blocks.append(blk_buttons([btn_cb("К фарму", "farm:home"), btn_cb("Профиль", "gp:prof")]))
+    await send_rich_screen(target, blocks)
+
+
+@router.message(Command("achievements", "ach"))
+async def cmd_achievements(m: Message, state: FSMContext) -> None:
+    await state.clear()
+    touch_player(m.from_user.id)
+    await db.ensure_user(m.from_user.id, m.from_user.username or "", m.from_user.full_name or "")
+    await render_achievements_screen(m, m.from_user.id, "eggs", 0)
+
+
+@router.callback_query(F.data.startswith("ach:cat:"))
+async def cb_ach_cat(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    _, _, cat, p_s = cb.data.split(":")
+    await render_achievements_screen(cb, cb.from_user.id, cat, int(p_s))
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("ach:cl:"))
+async def cb_ach_claim_one(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    _, _, aid, cat, p_s = cb.data.split(":")
+    _, msg = await claim_achievement(cb.from_user.id, aid)
+    await cb.answer(msg, show_alert=True)
+    await render_achievements_screen(cb, cb.from_user.id, cat, int(p_s))
+
+
+@router.callback_query(F.data.startswith("ach:clall:"))
+async def cb_ach_claim_all(cb: CallbackQuery) -> None:
+    touch_player(cb.from_user.id)
+    _, _, cat, p_s = cb.data.split(":")
+    _, msg = await claim_all_achievements(cb.from_user.id, None)
+    await cb.answer(msg, show_alert=True)
+    await render_achievements_screen(cb, cb.from_user.id, cat, int(p_s))
 
 
 @router.callback_query(F.data.startswith("bkq:acl:"))
