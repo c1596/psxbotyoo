@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import time
@@ -34,6 +35,8 @@ FARM_CLICK_TS: Dict[int, float] = {}
 FARM_VOLLEY_TS: Dict[int, float] = {}
 SAFE_CLICK_TS: Dict[int, float] = {}
 GOLDEN_SURPRISE_READY: Dict[int, str] = {}
+EGG_HATCH_TS: Dict[int, float] = {}
+AUTO_HATCH_TASKS: Dict[int, Dict[str, Any]] = {}
 
 
 def reset_runtime_caches() -> None:
@@ -41,6 +44,13 @@ def reset_runtime_caches() -> None:
     FARM_VOLLEY_TS.clear()
     SAFE_CLICK_TS.clear()
     GOLDEN_SURPRISE_READY.clear()
+    EGG_HATCH_TS.clear()
+    for _st in list(AUTO_HATCH_TASKS.values()):
+        _st['manual_stop'] = True
+        _t = _st.get('task')
+        if _t is not None and not _t.done():
+            _t.cancel()
+    AUTO_HATCH_TASKS.clear()
 
 
 def touch_player(uid: int) -> None:
@@ -205,12 +215,9 @@ def get_player_bonuses(
     if srv["luck"] > 1.0:
         luck_mult += (srv["luck"] - 1.0)
 
-    # В 2021 не было Octuple x8: Triple Eggs = x3, Auto Hatch = x10 за клик
-    max_hatch = 1
-    if "triple_eggs" in gps:
-        max_hatch = 3
-    if "auto_hatch" in gps:
-        max_hatch = 10
+    # Triple Eggs = x3 за раз (и вручную, и в Auto Hatch); без него только x1
+    max_hatch = 3 if "triple_eggs" in gps else 1
+    hatch_cd = float(getattr(config, "EGG_HATCH_CD_SKIP", 1.2) if "egg_skip" in gps else getattr(config, "EGG_HATCH_CD_NORMAL", 3.0))
 
     active_b: List[str] = []
     if boosts_map.get("triple_coins", {}).get("active_until", 0) > now:
@@ -240,6 +247,7 @@ def get_player_bonuses(
         "crit_chance": min(0.50, crit_chance),
         "afk_mult": afk_mult,
         "max_hatch": max_hatch,
+        "hatch_cd": hatch_cd,
         "has_teleport": "teleport" in gps,
         "has_vip": "vip" in gps,
         "has_auto_hatch": "auto_hatch" in gps,
@@ -687,13 +695,26 @@ async def claim_afk_farm(uid: int) -> Tuple[bool, str, Dict[str, Any]]:
 
 # -------------------- ЯЙЦА, МАШИНЫ И ENCHANTING CIRCLE (КАНОН 2021) --------------------
 
-async def hatch_egg(uid: int, egg_id: str, golden: bool = False, qty: int = 1) -> Tuple[bool, str, Dict[str, Any]]:
+async def hatch_egg(
+    uid: int,
+    egg_id: str,
+    golden: bool = False,
+    qty: int = 1,
+    bypass_cd: bool = False,
+) -> Tuple[bool, str, Dict[str, Any]]:
     u = await db.get_user(uid)
     if not u:
         return False, "Игрок не найден.", {}
     all_pets = await db.get_pets(uid)
     col_cnt = len(await db.get_collection_entries(uid))
     bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
+
+    now_m = time.monotonic()
+    hatch_cd = float(bon["hatch_cd"])
+    if not bypass_cd:
+        left_cd = hatch_cd - (now_m - EGG_HATCH_TS.get(uid, 0.0))
+        if left_cd > 0.05:
+            return False, f"Перезарядка открытия: {left_cd:.1f}с", {}
 
     qty = max(1, min(bon["max_hatch"], int(qty)))
     if len(all_pets) >= bon["inv_cap"]:
@@ -716,6 +737,9 @@ async def hatch_egg(uid: int, egg_id: str, golden: bool = False, qty: int = 1) -
     cur_ico = "🌟" if cur_field == "fantasy_coins" else "💰"
     if int(u.get(cur_field) or 0) < tot_cost:
         return False, f"Нужно {fmt_num(tot_cost)} {cur_ico}.", {}
+
+    if not bypass_cd:
+        EGG_HATCH_TS[uid] = now_m
 
     if cur_field == "fantasy_coins":
         await db.add_currency(uid, fantasy_coins=-tot_cost)
@@ -741,7 +765,6 @@ async def hatch_egg(uid: int, egg_id: str, golden: bool = False, qty: int = 1) -
             del_cnt += 1
             results.append({"pet_id": picked_pid, "tier": tier, "serial": 0, "deleted": True})
         else:
-            # Канон 2021: Mythical всегда падает с 3 чарами (1 Unique), Huge Cat с Best Friend + Strength V
             if rar == "huge":
                 init_ench = str(PETS[picked_pid].get("fixed_enchants") or "best_friend,str_5")
             elif rar == "mythical":
@@ -760,6 +783,180 @@ async def hatch_egg(uid: int, egg_id: str, golden: bool = False, qty: int = 1) -
     return True, f"Открыто {egg['name']}{' (Golden)' if golden else ''} x{qty}", {
         "results": results, "huges": huge_hits, "deleted": del_cnt,
     }
+
+
+def get_auto_hatch_info(uid: int) -> Optional[Dict[str, Any]]:
+    """Возвращает состояние активного фонового автооткрытия игрока (или None)."""
+    st = AUTO_HATCH_TASKS.get(uid)
+    if not st:
+        return None
+    task = st.get("task")
+    if task is None or task.done():
+        AUTO_HATCH_TASKS.pop(uid, None)
+        return None
+    return st
+
+
+def stop_auto_hatch(uid: int) -> Tuple[bool, str]:
+    """Останавливает фоновое автооткрытие игрока и возвращает короткую сводку."""
+    st = AUTO_HATCH_TASKS.pop(uid, None)
+    if not st:
+        return False, "Автооткрытие не запущено."
+    st["manual_stop"] = True
+    task = st.get("task")
+    if task is not None and not task.done():
+        task.cancel()
+    hatched = int(st.get("hatched", 0))
+    egg_name = EGG_MAP.get(str(st.get("egg_id")), {}).get("name", "яйцо")
+    return True, f"Автооткрытие остановлено ({egg_name}, открыто: {hatched})."
+
+
+async def _auto_hatch_loop(uid: int, st: Dict[str, Any], bot: Any, chat_id: int) -> None:
+    egg_id = str(st["egg_id"])
+    golden = bool(st["golden"])
+    qty = int(st["qty"])
+    egg_name = EGG_MAP.get(egg_id, {}).get("name", egg_id)
+    max_sec = float(getattr(config, "AUTO_HATCH_MAX_MINUTES", 30)) * 60.0
+    started = float(st["started_at"])
+    stop_reason = ""
+    kept_counts: Dict[str, int] = {}
+
+    try:
+        while True:
+            if (time.monotonic() - started) >= max_sec:
+                stop_reason = f"Достигнут лимит {int(max_sec // 60)} мин."
+                break
+
+            u = await db.get_user(uid)
+            if not u or int(u.get("is_banned") or 0) == 1:
+                stop_reason = "Сессия остановлена."
+                break
+            if db.cfg_int("maintenance") == 1 and not await db.is_admin(uid):
+                stop_reason = "Техработы."
+                break
+
+            cd = float(getattr(config, "EGG_HATCH_CD_SKIP", 1.2) if has_gp(u, "egg_skip") else getattr(config, "EGG_HATCH_CD_NORMAL", 3.0))
+            st["cd"] = cd
+
+            ok, msg, res = await hatch_egg(uid, egg_id, golden=golden, qty=qty, bypass_cd=True)
+            if not ok:
+                stop_reason = msg
+                break
+
+            st["hatched"] = int(st.get("hatched", 0)) + qty
+            for item in res.get("results") or []:
+                if item.get("deleted"):
+                    st["deleted"] = int(st.get("deleted", 0)) + 1
+                    continue
+                pm = PETS.get(item["pet_id"], {"name": item["pet_id"]})
+                lbl = f"{TIERS[item['tier']]['ico']}{pm['name']}".strip()
+                kept_counts[lbl] = kept_counts.get(lbl, 0) + 1
+
+            if res.get("huges"):
+                st["huges"] = int(st.get("huges", 0)) + len(res["huges"])
+                try:
+                    await bot.send_message(
+                        chat_id,
+                        f"👑 <b>Auto Hatch — HUGE DROP:</b> {', '.join(res['huges'])}!",
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    pass
+
+            await asyncio.sleep(cd)
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        stop_reason = "Ошибка автооткрытия."
+    finally:
+        if AUTO_HATCH_TASKS.get(uid) is st:
+            AUTO_HATCH_TASKS.pop(uid, None)
+        if not st.get("manual_stop") and stop_reason:
+            hatched = int(st.get("hatched", 0))
+            deleted = int(st.get("deleted", 0))
+            top_got = sorted(kept_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
+            got_line = ("\nСохранено: " + ", ".join(f"{k} x{v}" for k, v in top_got)) if top_got else ""
+            del_line = f" (удалено Auto-Delete: {deleted})" if deleted else ""
+            try:
+                await bot.send_message(
+                    chat_id,
+                    f"🤖 <b>Auto Hatch завершён</b> ({'Golden ' if golden else ''}{egg_name})\n"
+                    f"Открыто: <b>{hatched}</b>{del_line}\n"
+                    f"Причина: {stop_reason}{got_line}",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+
+
+async def start_auto_hatch(
+    uid: int,
+    egg_id: str,
+    golden: bool,
+    qty: int,
+    bot: Any,
+    chat_id: int,
+) -> Tuple[bool, str]:
+    """Запускает фоновое автооткрытие выбранного яйца (x1 или x3 с Triple Eggs) по реальному КД."""
+    u = await db.get_user(uid)
+    if not u:
+        return False, "Игрок не найден."
+    if not has_gp(u, "auto_hatch"):
+        return False, "Нужен геймпасс Auto Hatch."
+
+    qty = 3 if int(qty) >= 3 else 1
+    if qty == 3 and not has_gp(u, "triple_eggs"):
+        return False, "Для Auto x3 нужен геймпасс Triple Eggs."
+
+    egg = EGG_MAP.get(egg_id)
+    if not egg:
+        return False, "Яйцо не найдено."
+    unlocked = set(parse_json_list(u.get("unlocked_biomes_json")))
+    if egg["biome"] == "dominus":
+        if int(u.get("dominus_gate") or 0) != 1:
+            return False, "Сначала откройте Dominus Gate (100K 💎)."
+    elif egg["biome"] not in unlocked:
+        b_nm = BIOME_MAP.get(egg["biome"], {}).get("name", egg["biome"])
+        return False, f"Сначала откройте {b_nm}."
+
+    all_pets = await db.get_pets(uid)
+    col_cnt = len(await db.get_collection_entries(uid))
+    bon = get_player_bonuses(u, await db.get_boosts(uid), col_cnt, all_pets)
+    if len(all_pets) >= bon["inv_cap"]:
+        return False, f"Инвентарь полон ({len(all_pets)}/{bon['inv_cap']})."
+
+    unit_cost = egg["cost"] * (9 if golden else 1)
+    tot_cost = unit_cost * qty
+    cur_field = "fantasy_coins" if egg["cur"] == "fantasy_coins" else "coins"
+    cur_ico = "🌟" if cur_field == "fantasy_coins" else "💰"
+    if int(u.get(cur_field) or 0) < tot_cost:
+        return False, f"Нужно минимум {fmt_num(tot_cost)} {cur_ico}."
+
+    # Если уже шёл другой Auto Hatch — тихо останавливаем его
+    old = AUTO_HATCH_TASKS.pop(uid, None)
+    if old:
+        old["manual_stop"] = True
+        ot = old.get("task")
+        if ot is not None and not ot.done():
+            ot.cancel()
+
+    cd = float(bon["hatch_cd"])
+    st: Dict[str, Any] = {
+        "egg_id": egg_id,
+        "golden": bool(golden),
+        "qty": qty,
+        "cd": cd,
+        "hatched": 0,
+        "deleted": 0,
+        "huges": 0,
+        "started_at": time.monotonic(),
+        "manual_stop": False,
+        "task": None,
+    }
+    st["task"] = asyncio.create_task(_auto_hatch_loop(uid, st, bot, chat_id))
+    AUTO_HATCH_TASKS[uid] = st
+    return True, f"🤖 Auto Hatch запущен: {'Golden ' if golden else ''}{egg['name']} x{qty} (КД {cd:g}с)"
+
 
 
 async def run_tier_machine(uid: int, pet_id: str, from_tier: str, count: int) -> Tuple[bool, str]:

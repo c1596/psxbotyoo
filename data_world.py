@@ -40,11 +40,11 @@ GAMEPASSES: Dict[str, Dict[str, Any]] = {
     },
     "egg_skip": {
         "name": "Egg Opening Skip", "ico": "⚡", "stars": 50, "gems": 45_000, "req": None,
-        "desc": "Мгновенное открытие яиц без задержки",
+        "desc": "Ускоренное открытие яиц (КД 1.2с вместо 3.0с вручную и в Auto Hatch)",
     },
     "auto_hatch": {
         "name": "Auto Hatch", "ico": "🤖", "stars": 60, "gems": 65_000, "req": None,
-        "desc": "Серийное автооткрытие (x10 за клик)",
+        "desc": "Фоновое автооткрытие выбранного яйца (x1, или x3 с Triple Eggs)",
     },
     "teleport": {
         "name": "Teleport", "ico": "📡", "stars": 75, "gems": 50_000, "req": None,
@@ -72,7 +72,7 @@ GAMEPASSES: Dict[str, Dict[str, Any]] = {
     },
     "triple_eggs": {
         "name": "Triple Eggs", "ico": "🥚", "stars": 250, "gems": 220_000, "req": None,
-        "desc": "Открытие x3 яиц за раз (максимум 2021 года)",
+        "desc": "Открытие x3 яиц за раз (вручную и в Auto Hatch)",
     },
     "equip_15": {
         "name": "15 Pets Equipped", "ico": "🔥", "stars": 500, "gems": 650_000, "req": "equip_8",
