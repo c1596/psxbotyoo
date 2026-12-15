@@ -1,17 +1,33 @@
-"""Асинхронная SQLite-база (aiosqlite) для PSX Bot v1.1 (Plaza + RAP, Merchant, Gifts, player_logs)."""
+"""Быстрая асинхронная SQLite-база (aiosqlite, 3-5 мс) для PSX Bot v1.2."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
 import random
+import sqlite3
 import time
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import aiosqlite
 
 import config
-from data_world import BOOSTS_META, FREE_GIFTS_SCHEDULE, INITIAL_UPDATE_LOGS, PETS, TIERS
+from data_world import (
+    BANK_TIERS,
+    BOOSTS_META,
+    DAILY_STREAK_REWARDS,
+    DM_MACHINE_COSTS,
+    DM_MACHINE_TIMES,
+    FREE_GIFTS_SCHEDULE,
+    INITIAL_UPDATE_LOGS,
+    PETS,
+    REF_MILESTONES,
+    TIERS,
+)
 
 DEFAULT_SETTINGS: Dict[str, str] = {
     "visits": "0",
@@ -22,6 +38,19 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "srv_gems_mult": "1", "srv_gems_until": "0",
     "enchant_cost_gems": "10000",
     "merchant_auto": "1",
+    "srv_dmg_mult": "1", "srv_dmg_until": "0",
+    "srv_lbag_mult": "1", "srv_lbag_until": "0",
+    "srv_magic_until": "0",
+    "srv_eggdisc_until": "0",
+    "srv_nocd_until": "0",
+    "ev_huge_active": "0",
+    "ev_huge_id": "huge_cat",
+    "ev_huge_egg": "any",
+    "ev_huge_chance": "0.05",
+    "ev_huge_total": "0",
+    "ev_huge_left": "0",
+    "ev_huge_until": "0",
+    "ab_drop_scope": "online",
 }
 
 
@@ -29,53 +58,116 @@ def today_key() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
+def yesterday_key() -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
 class Database:
+    """Асинхронная БД с постоянным соединением, RAM-кэшем и атомарными транзакциями."""
+
     def __init__(self, path: str) -> None:
         self.path = path
         self.settings: Dict[str, str] = dict(DEFAULT_SETTINGS)
+        self._conn: Optional[aiosqlite.Connection] = None
+        self._lock: Optional[asyncio.Lock] = None
+        self._top_cache: Dict[Tuple[str, int], Tuple[float, List[Dict[str, Any]]]] = {}
+        self._rap_cache: Dict[str, Tuple[float, Optional[int]]] = {}
 
-    async def init(self) -> None:
-        # Автозащита от повреждённого .db (например, после загрузки через браузер на хостинге)
-        import sqlite3 as _sq3
-        from pathlib import Path as _Path
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
-        _dbf = _Path(self.path)
-        _dbf.parent.mkdir(parents=True, exist_ok=True)
-        if _dbf.exists():
-            _bad_db = False
+    def _clear_read_caches(self) -> None:
+        self._top_cache.clear()
+        self._rap_cache.clear()
+
+    async def _ensure_conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            conn = await aiosqlite.connect(self.path)
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA synchronous=NORMAL")
+            await conn.execute("PRAGMA temp_store=MEMORY")
+            await conn.execute("PRAGMA cache_size=-16000")
+            await conn.execute("PRAGMA mmap_size=67108864")
+            await conn.execute("PRAGMA busy_timeout=5000")
+            self._conn = conn
+        return self._conn
+
+    @asynccontextmanager
+    async def connect(self):
+        """Постоянное переиспользуемое соединение SQLite с защитой asyncio.Lock."""
+        async with self._get_lock():
+            conn = await self._ensure_conn()
+            conn.row_factory = None
             try:
-                _sz = _dbf.stat().st_size
-                if _sz > 0:
-                    with _dbf.open("rb") as _fh:
-                        if _fh.read(16) != b"SQLite format 3\x00":
-                            _bad_db = True
-                if not _bad_db and _sz > 0:
-                    _tc = _sq3.connect(str(_dbf))
-                    try:
-                        _tc.execute("PRAGMA schema_version").fetchone()
-                    finally:
-                        _tc.close()
+                yield conn
             except Exception:
-                _bad_db = True
-            if _bad_db:
-                _quarantine = _dbf.with_name(f"{_dbf.name}.corrupted_{int(time.time())}")
                 try:
-                    _dbf.rename(_quarantine)
+                    await conn.rollback()
                 except Exception:
+                    pass
+                raise
+
+    async def close(self) -> None:
+        """Безопасно закрывает постоянное соединение (при остановке бота или загрузке новой БД)."""
+        self._clear_read_caches()
+        async with self._get_lock():
+            if self._conn is not None:
+                try:
+                    await self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except Exception:
+                    pass
+                try:
+                    await self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+
+    def _quarantine_corrupted_db_if_needed(self) -> None:
+        """Автозащита от повреждённого .db (например, после загрузки через браузер на хостинге)."""
+        dbf = Path(self.path)
+        dbf.parent.mkdir(parents=True, exist_ok=True)
+        if not dbf.exists():
+            return
+        bad_db = False
+        try:
+            sz = dbf.stat().st_size
+            if sz > 0:
+                with dbf.open("rb") as fh:
+                    if fh.read(16) != b"SQLite format 3\x00":
+                        bad_db = True
+            if not bad_db and sz > 0:
+                tc = sqlite3.connect(str(dbf))
+                try:
+                    tc.execute("PRAGMA schema_version").fetchone()
+                finally:
+                    tc.close()
+        except Exception:
+            bad_db = True
+        if bad_db:
+            quarantine = dbf.with_name(f"{dbf.name}.corrupted_{int(time.time())}")
+            try:
+                dbf.rename(quarantine)
+            except Exception:
+                try:
+                    dbf.unlink()
+                except Exception:
+                    pass
+            for sfx in ("-wal", "-shm"):
+                sf = Path(f"{self.path}{sfx}")
+                if sf.exists():
                     try:
-                        _dbf.unlink()
+                        sf.unlink()
                     except Exception:
                         pass
-                for _sfx in ("-wal", "-shm"):
-                    _sf = _Path(f"{self.path}{_sfx}")
-                    if _sf.exists():
-                        try:
-                            _sf.unlink()
-                        except Exception:
-                            pass
 
-        async with aiosqlite.connect(self.path) as conn:
-            await conn.execute("PRAGMA journal_mode=WAL")
+    async def init(self) -> None:
+        """Инициализирует/мигрирует схему БД под v1.2 и поднимает постоянное соединение."""
+        await self.close()
+        self._quarantine_corrupted_db_if_needed()
+
+        async with self.connect() as conn:
             await conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -84,6 +176,7 @@ class Database:
                     full_name TEXT DEFAULT '',
                     coins INTEGER DEFAULT 1000,
                     fantasy_coins INTEGER DEFAULT 0,
+                    tech_coins INTEGER DEFAULT 0,
                     diamonds INTEGER DEFAULT 100,
                     total_earned INTEGER DEFAULT 0,
                     team_power_cached INTEGER DEFAULT 2,
@@ -92,17 +185,25 @@ class Database:
                     dominus_gate INTEGER DEFAULT 0,
                     heaven_gate INTEGER DEFAULT 0,
                     fantasy_unlocked INTEGER DEFAULT 0,
+                    tech_unlocked INTEGER DEFAULT 0,
                     upgrades_json TEXT DEFAULT '{}',
                     gamepasses_json TEXT DEFAULT '[]',
                     auto_delete_json TEXT DEFAULT '[]',
                     target_hp_json TEXT DEFAULT '{}',
+                    boss_cd_json TEXT DEFAULT '{}',
                     stats_json TEXT DEFAULT '{}',
                     achievements_json TEXT DEFAULT '[]',
-                    magma_hp INTEGER DEFAULT 250000000,
+                    magma_hp INTEGER DEFAULT 420000000,
                     afk_biome TEXT DEFAULT '',
                     afk_started_at INTEGER DEFAULT 0,
                     last_rank_claim INTEGER DEFAULT 0,
                     last_vip_claim INTEGER DEFAULT 0,
+                    referred_by INTEGER DEFAULT 0,
+                    ref_claimed_json TEXT DEFAULT '[]',
+                    streak_day INTEGER DEFAULT 0,
+                    streak_last_date TEXT DEFAULT '',
+                    starter_step INTEGER DEFAULT 0,
+                    notify_enabled INTEGER DEFAULT 1,
                     is_admin INTEGER DEFAULT 0,
                     is_banned INTEGER DEFAULT 0,
                     created_at INTEGER DEFAULT 0
@@ -116,6 +217,7 @@ class Database:
                     is_shiny INTEGER DEFAULT 0,
                     is_locked INTEGER DEFAULT 0,
                     equipped INTEGER DEFAULT 0,
+                    in_bank INTEGER DEFAULT 0,
                     enchant TEXT DEFAULT '',
                     serial_num INTEGER DEFAULT 0,
                     created_at INTEGER DEFAULT 0
@@ -210,6 +312,30 @@ class Database:
                     PRIMARY KEY (day_key, user_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS dm_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    pet_id TEXT NOT NULL,
+                    finish_at INTEGER NOT NULL,
+                    created_at INTEGER DEFAULT 0,
+                    notified INTEGER DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_dm_uid ON dm_queue(user_id);
+
+                CREATE TABLE IF NOT EXISTS user_banks (
+                    user_id INTEGER PRIMARY KEY,
+                    tier INTEGER DEFAULT 0,
+                    gems INTEGER DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS referrals (
+                    referred_id INTEGER PRIMARY KEY,
+                    referrer_id INTEGER NOT NULL,
+                    activated INTEGER DEFAULT 0,
+                    created_at INTEGER DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_ref_referrer ON referrals(referrer_id);
+
                 CREATE TABLE IF NOT EXISTS player_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
@@ -255,36 +381,52 @@ class Database:
                 );
                 """
             )
+            # Автомиграция колонок users (для существующих баз v1.0 / v1.1)
             u_cols = {r[1] for r in await (await conn.execute("PRAGMA table_info(users)")).fetchall()}
             for col_name, col_def in (
                 ("fantasy_coins", "INTEGER DEFAULT 0"),
+                ("tech_coins", "INTEGER DEFAULT 0"),
                 ("team_power_cached", "INTEGER DEFAULT 2"),
                 ("fantasy_unlocked", "INTEGER DEFAULT 0"),
                 ("heaven_gate", "INTEGER DEFAULT 0"),
+                ("tech_unlocked", "INTEGER DEFAULT 0"),
                 ("gamepasses_json", "TEXT DEFAULT '[]'"),
                 ("target_hp_json", "TEXT DEFAULT '{}'"),
+                ("boss_cd_json", "TEXT DEFAULT '{}'"),
                 ("stats_json", "TEXT DEFAULT '{}'"),
                 ("achievements_json", "TEXT DEFAULT '[]'"),
                 ("last_vip_claim", "INTEGER DEFAULT 0"),
+                ("referred_by", "INTEGER DEFAULT 0"),
+                ("ref_claimed_json", "TEXT DEFAULT '[]'"),
+                ("streak_day", "INTEGER DEFAULT 0"),
+                ("streak_last_date", "TEXT DEFAULT ''"),
+                ("starter_step", "INTEGER DEFAULT 0"),
+                ("notify_enabled", "INTEGER DEFAULT 1"),
             ):
                 if col_name not in u_cols:
                     await conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
 
             p_cols = {r[1] for r in await (await conn.execute("PRAGMA table_info(user_pets)")).fetchall()}
-            if "enchant" not in p_cols:
-                await conn.execute("ALTER TABLE user_pets ADD COLUMN enchant TEXT DEFAULT ''")
+            for col_name, col_def in (
+                ("enchant", "TEXT DEFAULT ''"),
+                ("in_bank", "INTEGER DEFAULT 0"),
+            ):
+                if col_name not in p_cols:
+                    await conn.execute(f"ALTER TABLE user_pets ADD COLUMN {col_name} {col_def}")
 
             for k, v in DEFAULT_SETTINGS.items():
                 await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
 
-            await conn.execute(
-                "INSERT OR IGNORE INTO promo_codes (code, rew_kind, rew_val, max_uses, used_count, active) "
-                "VALUES ('SPAWN2021', 'diamonds', 1500, 0, 0, 1)"
-            )
-            await conn.execute(
-                "INSERT OR IGNORE INTO promo_codes (code, rew_kind, rew_val, max_uses, used_count, active) "
-                "VALUES ('HEAVEN11', 'diamonds', 5000, 0, 0, 1)"
-            )
+            for code, kind, val in (
+                ("SPAWN2021", "diamonds", 1500),
+                ("HEAVEN11", "diamonds", 5000),
+                ("TECH12", "diamonds", 7500),
+            ):
+                await conn.execute(
+                    "INSERT OR IGNORE INTO promo_codes (code, rew_kind, rew_val, max_uses, used_count, active) "
+                    "VALUES (?, ?, ?, 0, 0, 1)",
+                    (code, kind, val),
+                )
 
             now_ts = int(time.time())
             for idx, (ver, title, body) in enumerate(INITIAL_UPDATE_LOGS):
@@ -298,7 +440,7 @@ class Database:
 
     async def wipe_database(self) -> None:
         """Полный сброс игровых данных (промокоды и актуальная история обновлений сохраняются)."""
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             for tbl in (
                 "users",
                 "user_pets",
@@ -313,6 +455,9 @@ class Database:
                 "merchant_visits",
                 "merchant_buys",
                 "free_gifts_daily",
+                "dm_queue",
+                "user_banks",
+                "referrals",
                 "player_logs",
                 "promo_uses",
                 "admin_logs",
@@ -321,16 +466,17 @@ class Database:
                 await conn.execute(f"DELETE FROM {tbl}")
             await conn.execute(
                 "DELETE FROM sqlite_sequence WHERE name IN "
-                "('user_pets', 'server_boss', 'plaza_booths', 'plaza_rap_log', 'merchant_visits', 'player_logs', 'admin_logs')"
+                "('user_pets', 'server_boss', 'plaza_booths', 'plaza_rap_log', 'merchant_visits', 'dm_queue', 'player_logs', 'admin_logs')"
             )
             await conn.execute("UPDATE promo_codes SET used_count = 0")
             for k, v in DEFAULT_SETTINGS.items():
                 await conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, v))
             await conn.commit()
+        self._clear_read_caches()
         await self.reload_settings()
 
     async def reload_settings(self) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             rows = await (await conn.execute("SELECT key, value FROM settings")).fetchall()
         merged = dict(DEFAULT_SETTINGS)
         for k, v in rows:
@@ -355,7 +501,7 @@ class Database:
     async def set_setting(self, key: str, value: Any) -> None:
         sval = str(value)
         self.settings[key] = sval
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, sval))
             await conn.commit()
 
@@ -367,19 +513,19 @@ class Database:
     # -------------------- ИСТОРИЯ ОБНОВЛЕНИЙ (/updatelog) --------------------
 
     async def list_update_logs(self) -> List[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             rows = await (await conn.execute("SELECT * FROM update_logs ORDER BY id DESC")).fetchall()
             return [dict(r) for r in rows]
 
     async def get_update_log(self, log_id: int) -> Optional[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             r = await (await conn.execute("SELECT * FROM update_logs WHERE id = ?", (log_id,))).fetchone()
             return dict(r) if r else None
 
     async def add_update_log(self, version: str, title: str, body: str) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(
                 "INSERT OR REPLACE INTO update_logs (version, title, body, created_at) VALUES (?, ?, ?, ?)",
                 (version.strip()[:24], title.strip()[:80], body.strip()[:2000], int(time.time())),
@@ -389,13 +535,11 @@ class Database:
     # -------------------- ЖУРНАЛ ДЕЙСТВИЙ ИГРОКОВ (player_logs) --------------------
 
     async def log_player(self, uid: int, event_type: str, details: str) -> None:
-        """Записывает ключевое событие игрока (биомы, сделки, абуз, редкие дропы, макрос)."""
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(
                 "INSERT INTO player_logs (user_id, event_type, details, created_at) VALUES (?, ?, ?, ?)",
                 (int(uid), str(event_type)[:24], str(details)[:220], int(time.time())),
             )
-            # Периодически подрезаем таблицу до 3000 свежих строк
             if random.random() < 0.05:
                 await conn.execute(
                     "DELETE FROM player_logs WHERE id NOT IN (SELECT id FROM player_logs ORDER BY id DESC LIMIT 3000)"
@@ -415,7 +559,7 @@ class Database:
             args.append(str(event_type))
         where_s = ("WHERE " + " AND ".join(conds)) if conds else ""
         args.append(max(1, min(50, int(limit))))
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             rows = await (await conn.execute(
                 f"SELECT l.*, u.full_name FROM player_logs l "
@@ -431,7 +575,7 @@ class Database:
         now = int(time.time())
         uname = (username or "").strip()
         fname = (full_name or "Player").strip()[:48]
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             row = await (await conn.execute("SELECT * FROM users WHERE user_id = ?", (uid,))).fetchone()
             if row:
@@ -445,13 +589,14 @@ class Database:
 
             is_adm = 1 if (config.OWNER_ID and uid == config.OWNER_ID) else 0
             await conn.execute(
-                "INSERT INTO users (user_id, username, full_name, coins, fantasy_coins, diamonds, team_power_cached, magma_hp, is_admin, created_at) "
-                "VALUES (?, ?, ?, 1000, 0, 100, 2, ?, ?, ?)",
+                "INSERT INTO users (user_id, username, full_name, coins, fantasy_coins, tech_coins, diamonds, "
+                "team_power_cached, magma_hp, is_admin, created_at) "
+                "VALUES (?, ?, ?, 1000, 0, 0, 100, 2, ?, ?, ?)",
                 (uid, uname, fname, config.MAGMA_CHEST_MAX_HP, is_adm, now),
             )
             await conn.execute(
-                "INSERT INTO user_pets (user_id, pet_id, tier, is_shiny, is_locked, equipped, enchant, serial_num, created_at) "
-                "VALUES (?, 'cat', 'normal', 0, 0, 1, '', 0, ?)",
+                "INSERT INTO user_pets (user_id, pet_id, tier, is_shiny, is_locked, equipped, in_bank, enchant, serial_num, created_at) "
+                "VALUES (?, 'cat', 'normal', 0, 0, 1, 0, '', 0, ?)",
                 (uid, now),
             )
             await conn.execute("INSERT OR IGNORE INTO pet_collection (user_id, entry_key) VALUES (?, 'cat:normal')", (uid,))
@@ -464,7 +609,7 @@ class Database:
             return dict(fresh), True
 
     async def get_user(self, uid: int) -> Optional[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             r = await (await conn.execute("SELECT * FROM users WHERE user_id = ?", (uid,))).fetchone()
             return dict(r) if r else None
@@ -473,7 +618,7 @@ class Database:
         q = (query or "").strip()
         if not q:
             return None
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             if q.isdigit():
                 r = await (await conn.execute("SELECT * FROM users WHERE user_id = ?", (int(q),))).fetchone()
@@ -486,7 +631,7 @@ class Database:
             return dict(r) if r else None
 
     async def list_users_page(self, page: int = 0, per: int = 8) -> Tuple[List[Dict[str, Any]], int]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             tot = (await (await conn.execute("SELECT COUNT(*) FROM users")).fetchone())[0]
             rows = await (await conn.execute(
@@ -499,16 +644,25 @@ class Database:
         if not fields:
             return
         cols = ", ".join(f"{k} = ?" for k in fields)
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(f"UPDATE users SET {cols} WHERE user_id = ?", [*fields.values(), uid])
             await conn.commit()
 
-    async def add_currency(self, uid: int, coins: int = 0, fantasy_coins: int = 0, diamonds: int = 0, earned: int = 0) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+    async def add_currency(
+        self,
+        uid: int,
+        coins: int = 0,
+        fantasy_coins: int = 0,
+        tech_coins: int = 0,
+        diamonds: int = 0,
+        earned: int = 0,
+    ) -> None:
+        async with self.connect() as conn:
             await conn.execute(
                 "UPDATE users SET coins = MAX(0, coins + ?), fantasy_coins = MAX(0, fantasy_coins + ?), "
-                "diamonds = MAX(0, diamonds + ?), total_earned = MAX(0, total_earned + ?) WHERE user_id = ?",
-                (int(coins), int(fantasy_coins), int(diamonds), max(0, int(earned)), uid),
+                "tech_coins = MAX(0, tech_coins + ?), diamonds = MAX(0, diamonds + ?), "
+                "total_earned = MAX(0, total_earned + ?) WHERE user_id = ?",
+                (int(coins), int(fantasy_coins), int(tech_coins), int(diamonds), max(0, int(earned)), uid),
             )
             await conn.commit()
 
@@ -548,7 +702,7 @@ class Database:
         if delta <= 0:
             return
         dkey = today_key()
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             r = await (await conn.execute("SELECT stats_json FROM users WHERE user_id = ?", (uid,))).fetchone()
             try:
                 st = json.loads((r[0] if r else "{}") or "{}")
@@ -565,7 +719,7 @@ class Database:
 
     async def get_daily_quests_state(self, uid: int) -> Dict[str, Tuple[int, bool]]:
         dkey = today_key()
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             rows = await (await conn.execute(
                 "SELECT stat_key, val, claimed FROM daily_quests_progress WHERE day_key = ? AND user_id = ?",
                 (dkey, uid),
@@ -574,7 +728,7 @@ class Database:
 
     async def mark_daily_quest_claimed(self, uid: int, stat_key: str) -> None:
         dkey = today_key()
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(
                 "INSERT INTO daily_quests_progress (day_key, user_id, stat_key, val, claimed) VALUES (?, ?, ?, 0, 1) "
                 "ON CONFLICT(day_key, user_id, stat_key) DO UPDATE SET claimed = 1",
@@ -582,31 +736,33 @@ class Database:
             )
             await conn.commit()
 
-    # -------------------- ПИТОМЦЫ (С АНТИ-ДЮП ЗАЩИТОЙ TRADING PLAZA) --------------------
+    # -------------------- ПИТОМЦЫ (С ЗАЩИТОЙ PLAZA И BANK) --------------------
 
     async def get_plaza_pet_ids(self, uid: Optional[int] = None) -> Set[int]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             if uid is None:
                 rows = await (await conn.execute("SELECT pet_inst_id FROM plaza_booths")).fetchall()
             else:
                 rows = await (await conn.execute("SELECT pet_inst_id FROM plaza_booths WHERE seller_id = ?", (uid,))).fetchall()
             return {int(r[0]) for r in rows}
 
-    async def get_pets(self, uid: int, only_equipped: bool = False) -> List[Dict[str, Any]]:
+    async def get_pets(self, uid: int, only_equipped: bool = False, include_bank: bool = False) -> List[Dict[str, Any]]:
         q = (
             "SELECT p.*, pb.id AS plaza_lot_id, pb.price_gems AS plaza_price "
             "FROM user_pets p LEFT JOIN plaza_booths pb ON pb.pet_inst_id = p.id "
             "WHERE p.user_id = ?"
         )
+        if not include_bank:
+            q += " AND COALESCE(p.in_bank, 0) = 0"
         if only_equipped:
             q += " AND p.equipped = 1"
         q += " ORDER BY p.id DESC"
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             return [dict(r) for r in await (await conn.execute(q, (uid,))).fetchall()]
 
     async def get_pet(self, uid: int, inst_id: int) -> Optional[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             r = await (await conn.execute(
                 "SELECT p.*, pb.id AS plaza_lot_id, pb.price_gems AS plaza_price "
@@ -626,7 +782,7 @@ class Database:
         rar = meta["rar"]
         eff_enchant = enchant or str(meta.get("fixed_enchants") or "")
         serial = 0
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             if rar in ("huge", "exclusive"):
                 ekey = f"{pet_id}:{tier}"
                 await conn.execute(
@@ -637,8 +793,8 @@ class Database:
                 r = await (await conn.execute("SELECT total_count FROM pet_exists WHERE pet_key = ?", (ekey,))).fetchone()
                 serial = int(r[0]) if r else 1
             cur = await conn.execute(
-                "INSERT INTO user_pets (user_id, pet_id, tier, is_shiny, is_locked, equipped, enchant, serial_num, created_at) "
-                "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                "INSERT INTO user_pets (user_id, pet_id, tier, is_shiny, is_locked, equipped, in_bank, enchant, serial_num, created_at) "
+                "VALUES (?, ?, ?, 0, ?, ?, 0, ?, ?, ?)",
                 (uid, pet_id, tier, 1 if rar in ("huge", "exclusive") else 0, int(equipped), eff_enchant, serial, now),
             )
             iid = int(cur.lastrowid)
@@ -649,8 +805,11 @@ class Database:
         return iid, serial
 
     async def set_pet_enchant(self, uid: int, inst_id: int, enchant_str: str) -> None:
-        async with aiosqlite.connect(self.path) as conn:
-            await conn.execute("UPDATE user_pets SET enchant = ? WHERE id = ? AND user_id = ?", (enchant_str, inst_id, uid))
+        async with self.connect() as conn:
+            await conn.execute(
+                "UPDATE user_pets SET enchant = ? WHERE id = ? AND user_id = ? AND COALESCE(in_bank, 0) = 0",
+                (enchant_str, inst_id, uid),
+            )
             await conn.commit()
 
     async def delete_pets(self, uid: int, inst_ids: List[int]) -> int:
@@ -658,10 +817,10 @@ class Database:
         if not ids:
             return 0
         ph = ",".join("?" for _ in ids)
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             cur = await conn.execute(
                 f"DELETE FROM user_pets WHERE user_id = ? AND id IN ({ph}) "
-                f"AND is_locked = 0 AND equipped = 0 "
+                f"AND is_locked = 0 AND equipped = 0 AND COALESCE(in_bank, 0) = 0 "
                 f"AND id NOT IN (SELECT pet_inst_id FROM plaza_booths)",
                 [uid, *ids],
             )
@@ -669,21 +828,24 @@ class Database:
             return int(cur.rowcount or 0)
 
     async def set_equipped_ids(self, uid: int, inst_ids: List[int]) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute("UPDATE user_pets SET equipped = 0 WHERE user_id = ?", (uid,))
             if inst_ids:
                 ph = ",".join("?" for _ in inst_ids)
                 await conn.execute(
                     f"UPDATE user_pets SET equipped = 1 WHERE user_id = ? AND id IN ({ph}) "
+                    f"AND COALESCE(in_bank, 0) = 0 "
                     f"AND id NOT IN (SELECT pet_inst_id FROM plaza_booths)",
                     [uid, *inst_ids],
                 )
             await conn.commit()
 
     async def toggle_pet_lock(self, uid: int, inst_id: int) -> Tuple[bool, int]:
-        async with aiosqlite.connect(self.path) as conn:
-            r = await (await conn.execute("SELECT is_locked FROM user_pets WHERE id = ? AND user_id = ?", (inst_id, uid))).fetchone()
-            if not r:
+        async with self.connect() as conn:
+            r = await (await conn.execute(
+                "SELECT is_locked, in_bank FROM user_pets WHERE id = ? AND user_id = ?", (inst_id, uid)
+            )).fetchone()
+            if not r or int(r[1] or 0) == 1:
                 return False, 0
             nxt = 0 if int(r[0] or 0) else 1
             await conn.execute("UPDATE user_pets SET is_locked = ? WHERE id = ? AND user_id = ?", (nxt, inst_id, uid))
@@ -694,7 +856,7 @@ class Database:
         self, u1: int, p1_ids: List[int], g1: int, u2: int, p2_ids: List[int], g2: int
     ) -> Tuple[bool, str]:
         g1, g2 = max(0, int(g1)), max(0, int(g2))
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             r1 = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (u1,))).fetchone()
             r2 = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (u2,))).fetchone()
@@ -703,12 +865,19 @@ class Database:
             for owner, pids in ((u1, p1_ids), (u2, p2_ids)):
                 for pid in pids:
                     pr = await (await conn.execute(
-                        "SELECT p.id, p.user_id, p.equipped, p.is_locked, pb.id AS lot_id "
+                        "SELECT p.id, p.user_id, p.equipped, p.is_locked, COALESCE(p.in_bank, 0) AS in_bank, pb.id AS lot_id "
                         "FROM user_pets p LEFT JOIN plaza_booths pb ON pb.pet_inst_id = p.id WHERE p.id = ?",
                         (pid,),
                     )).fetchone()
-                    if not pr or int(pr["user_id"]) != owner or int(pr["equipped"]) or int(pr["is_locked"]) or pr["lot_id"]:
-                        return False, "Один из питомцев уже недоступен (надет, под замком или на Плазе)."
+                    if (
+                        not pr
+                        or int(pr["user_id"]) != owner
+                        or int(pr["equipped"])
+                        or int(pr["is_locked"])
+                        or int(pr["in_bank"])
+                        or pr["lot_id"]
+                    ):
+                        return False, "Один из питомцев уже недоступен (надет, под замком, в банке или на Плазе)."
 
             if g1 > 0:
                 await conn.execute("UPDATE users SET diamonds = diamonds - ? WHERE user_id = ?", (g1, u1))
@@ -731,28 +900,410 @@ class Database:
         return True, "Обмен завершён."
 
     async def get_collection_entries(self, uid: int) -> Set[str]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             rows = await (await conn.execute("SELECT entry_key FROM pet_collection WHERE user_id = ?", (uid,))).fetchall()
             return {str(r[0]) for r in rows}
 
     async def get_exist_count(self, pet_id: str, tier: str = "normal") -> int:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             r = await (await conn.execute("SELECT total_count FROM pet_exists WHERE pet_key = ?", (f"{pet_id}:{tier}",))).fetchone()
             return int(r[0]) if r else 0
 
-    # -------------------- 🏛 TRADING PLAZA + 📊 RAP --------------------
+    # -------------------- 🟣 DARK MATTER MACHINE (v1.2) --------------------
+
+    async def list_dm_jobs(self, uid: int) -> List[Dict[str, Any]]:
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            rows = await (await conn.execute(
+                "SELECT * FROM dm_queue WHERE user_id = ? ORDER BY finish_at ASC, id ASC", (uid,)
+            )).fetchall()
+            return [dict(r) for r in rows]
+
+    async def start_dm_job(self, uid: int, pet_id: str, count: int, is_vip: bool = False) -> Tuple[bool, str]:
+        """Атомарно загружает 1-6 Rainbow копий в Dark Matter Machine (100% шанс, таймер 24ч..30м)."""
+        meta = PETS.get(pet_id)
+        if not meta or meta["rar"] in ("exclusive", "huge"):
+            return False, "Exclusive и Huge нельзя загружать в Dark Matter Machine."
+        count = max(1, min(6, int(count)))
+        max_slots = config.DM_SLOTS_VIP if is_vip else config.DM_SLOTS_BASE
+        cost = DM_MACHINE_COSTS[count]
+        dur = DM_MACHINE_TIMES[count]
+        now = int(time.time())
+
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur_jobs = int((await (await conn.execute("SELECT COUNT(*) FROM dm_queue WHERE user_id = ?", (uid,))).fetchone())[0] or 0)
+            if cur_jobs >= max_slots:
+                return False, f"Все слоты Dark Matter заняты ({cur_jobs}/{max_slots})."
+            u = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (uid,))).fetchone()
+            if not u or int(u["diamonds"]) < cost:
+                return False, f"Нужно {cost:,} 💎."
+
+            cands = await (await conn.execute(
+                "SELECT id FROM user_pets WHERE user_id = ? AND pet_id = ? AND tier = 'rainbow' "
+                "AND equipped = 0 AND is_locked = 0 AND COALESCE(in_bank, 0) = 0 "
+                "AND id NOT IN (SELECT pet_inst_id FROM plaza_booths) "
+                "ORDER BY id ASC LIMIT ?",
+                (uid, pet_id, count),
+            )).fetchall()
+            if len(cands) < count:
+                return False, f"Нужно {count} свободных Rainbow копий (доступно {len(cands)})."
+
+            ids = [int(r["id"]) for r in cands]
+            ph = ",".join("?" for _ in ids)
+            await conn.execute("UPDATE users SET diamonds = diamonds - ? WHERE user_id = ?", (cost, uid))
+            await conn.execute(f"DELETE FROM user_pets WHERE id IN ({ph}) AND user_id = ?", [*ids, uid])
+            await conn.execute(
+                "INSERT INTO dm_queue (user_id, pet_id, finish_at, created_at, notified) VALUES (?, ?, ?, ?, 0)",
+                (uid, pet_id, now + dur, now),
+            )
+            await conn.commit()
+
+        await self.log_player(uid, "dm", f"Загрузил {count}x RB {meta['name']} в Dark Matter ({dur // 60}м)")
+        return True, f"🟣 {meta['name']} загружен в Dark Matter Machine ({count}x RB -> готов через {dur // 60} мин)!"
+
+    async def skip_dm_job(self, uid: int, job_id: int) -> Tuple[bool, str]:
+        """Мгновенно завершает таймер слота Dark Matter за 💎 Diamonds."""
+        now = int(time.time())
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            j = await (await conn.execute(
+                "SELECT * FROM dm_queue WHERE id = ? AND user_id = ?", (job_id, uid)
+            )).fetchone()
+            if not j:
+                return False, "Слот не найден."
+            left = max(0, int(j["finish_at"]) - now)
+            if left <= 0:
+                return False, "Питомец уже готов! Нажмите «Забрать»."
+            hrs = max(1, int(math.ceil(left / 3600.0)))
+            cost = max(config.DM_SKIP_MIN_GEMS, hrs * config.DM_SKIP_GEMS_PER_HOUR)
+            u = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (uid,))).fetchone()
+            if not u or int(u["diamonds"]) < cost:
+                return False, f"Для ускорения нужно {cost:,} 💎."
+            await conn.execute("UPDATE users SET diamonds = diamonds - ? WHERE user_id = ?", (cost, uid))
+            await conn.execute("UPDATE dm_queue SET finish_at = ?, notified = 1 WHERE id = ?", (now, job_id))
+            await conn.commit()
+        return True, f"⚡ Ускорено за {cost:,} 💎! Теперь можно забрать Dark Matter питомца."
+
+    async def claim_dm_job(self, uid: int, job_id: int, fresh_enchant: str = "", inv_cap: int = 9999) -> Tuple[bool, str]:
+        """Забирает готового 🟣 Dark Matter питомца (x20 силы, со свежими энчантами)."""
+        now = int(time.time())
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            j = await (await conn.execute(
+                "SELECT * FROM dm_queue WHERE id = ? AND user_id = ?", (job_id, uid)
+            )).fetchone()
+            if not j:
+                return False, "Слот не найден."
+            if int(j["finish_at"]) > now:
+                return False, f"Ещё не готов (осталось {int(j['finish_at']) - now}с)."
+            cur_inv = int((await (await conn.execute(
+                "SELECT COUNT(*) FROM user_pets WHERE user_id = ? AND COALESCE(in_bank, 0) = 0", (uid,)
+            )).fetchone())[0] or 0)
+            if cur_inv >= inv_cap:
+                return False, f"Инвентарь полон ({cur_inv}/{inv_cap}). Освободите 1 место!"
+
+            pid = str(j["pet_id"])
+            await conn.execute("DELETE FROM dm_queue WHERE id = ?", (job_id,))
+            await conn.commit()
+
+        await self.add_pet(uid, pid, "dark_matter", is_shiny=0, enchant=fresh_enchant)
+        await self.inc_stat_and_quest(uid, "dark_matters", 1)
+        m = PETS.get(pid, {"name": pid})
+        await self.log_player(uid, "dm", f"Забрал 🟣 Dark Matter {m['name']}")
+        return True, f"🟣 Получен Dark Matter {m['name']} (сила x20)!"
+
+    async def pop_ready_dm_notifications(self) -> List[Dict[str, Any]]:
+        """Возвращает готовые Dark Matter слоты игроков с включёнными уведомлениями."""
+        now = int(time.time())
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            rows = [dict(r) for r in await (await conn.execute(
+                "SELECT q.id, q.user_id, q.pet_id FROM dm_queue q "
+                "JOIN users u ON u.user_id = q.user_id "
+                "WHERE q.finish_at <= ? AND COALESCE(q.notified, 0) = 0 AND COALESCE(u.notify_enabled, 1) = 1 "
+                "LIMIT 25",
+                (now,),
+            )).fetchall()]
+            if rows:
+                ids = [int(r["id"]) for r in rows]
+                ph = ",".join("?" for _ in ids)
+                await conn.execute(f"UPDATE dm_queue SET notified = 1 WHERE id IN ({ph})", ids)
+                await conn.commit()
+            return rows
+
+    # -------------------- 🏦 BANK (ХРАНИЛИЩЕ БЕЗ АБУЗНЫХ ПРОЦЕНТОВ, v1.2) --------------------
+
+    async def get_bank(self, uid: int) -> Dict[str, Any]:
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            r = await (await conn.execute("SELECT tier, gems FROM user_banks WHERE user_id = ?", (uid,))).fetchone()
+            pet_cnt = int((await (await conn.execute(
+                "SELECT COUNT(*) FROM user_pets WHERE user_id = ? AND COALESCE(in_bank, 0) = 1", (uid,)
+            )).fetchone())[0] or 0)
+        tier = int(r["tier"]) if r else 0
+        gems = int(r["gems"]) if r else 0
+        spec = BANK_TIERS.get(tier, {"pets": 0, "gems": 0})
+        return {
+            "tier": tier,
+            "gems": gems,
+            "pet_cnt": pet_cnt,
+            "max_pets": int(spec["pets"]),
+            "max_gems": int(spec["gems"]),
+        }
+
+    async def upgrade_bank(self, uid: int) -> Tuple[bool, str]:
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            r = await (await conn.execute("SELECT tier FROM user_banks WHERE user_id = ?", (uid,))).fetchone()
+            cur_tier = int(r["tier"]) if r else 0
+            nxt_tier = cur_tier + 1
+            spec = BANK_TIERS.get(nxt_tier)
+            if not spec:
+                return False, "Банк уже максимального 8-го уровня!"
+            cost = int(spec["cost"])
+            u = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (uid,))).fetchone()
+            if not u or int(u["diamonds"]) < cost:
+                return False, f"Нужно {cost:,} 💎."
+            await conn.execute("UPDATE users SET diamonds = diamonds - ? WHERE user_id = ?", (cost, uid))
+            await conn.execute(
+                "INSERT INTO user_banks (user_id, tier, gems) VALUES (?, ?, 0) "
+                "ON CONFLICT(user_id) DO UPDATE SET tier = excluded.tier",
+                (uid, nxt_tier),
+            )
+            await conn.commit()
+        return True, f"🏦 Банк улучшен до Tier {nxt_tier} ({spec['pets']} петов / {spec['gems']:,} 💎)!"
+
+    async def get_bank_pets(self, uid: int) -> List[Dict[str, Any]]:
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            rows = await (await conn.execute(
+                "SELECT * FROM user_pets WHERE user_id = ? AND COALESCE(in_bank, 0) = 1 ORDER BY id DESC", (uid,)
+            )).fetchall()
+            return [dict(r) for r in rows]
+
+    async def bank_deposit_gems(self, uid: int, amt: int) -> Tuple[bool, str]:
+        amt = int(amt)
+        if amt <= 0:
+            return False, "Введите положительную сумму."
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            b = await (await conn.execute("SELECT tier, gems FROM user_banks WHERE user_id = ?", (uid,))).fetchone()
+            if not b or int(b["tier"]) <= 0:
+                return False, "Сначала откройте Банк (Tier 1)."
+            max_g = int(BANK_TIERS[int(b["tier"])]["gems"])
+            cur_g = int(b["gems"])
+            if cur_g + amt > max_g:
+                return False, f"Превышен лимит хранилища ({max_g:,} 💎). Свободно: {max(0, max_g - cur_g):,} 💎."
+            u = await (await conn.execute("SELECT diamonds FROM users WHERE user_id = ?", (uid,))).fetchone()
+            if not u or int(u["diamonds"]) < amt:
+                return False, "Недостаточно 💎 на руках."
+            await conn.execute("UPDATE users SET diamonds = diamonds - ? WHERE user_id = ?", (amt, uid))
+            await conn.execute("UPDATE user_banks SET gems = gems + ? WHERE user_id = ?", (amt, uid))
+            await conn.commit()
+        return True, f"🏦 Вложено в Банк: +{amt:,} 💎."
+
+    async def bank_withdraw_gems(self, uid: int, amt: int) -> Tuple[bool, str]:
+        amt = int(amt)
+        if amt <= 0:
+            return False, "Введите положительную сумму."
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            b = await (await conn.execute("SELECT tier, gems FROM user_banks WHERE user_id = ?", (uid,))).fetchone()
+            if not b or int(b["tier"]) <= 0:
+                return False, "У вас нет Банка."
+            if int(b["gems"]) < amt:
+                return False, f"В Банке только {int(b['gems']):,} 💎."
+            await conn.execute("UPDATE user_banks SET gems = gems - ? WHERE user_id = ?", (amt, uid))
+            await conn.execute("UPDATE users SET diamonds = diamonds + ? WHERE user_id = ?", (amt, uid))
+            await conn.commit()
+        return True, f"🏦 Снято из Банка: +{amt:,} 💎."
+
+    async def bank_deposit_pet(self, uid: int, inst_id: int) -> Tuple[bool, str]:
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            b = await (await conn.execute("SELECT tier FROM user_banks WHERE user_id = ?", (uid,))).fetchone()
+            if not b or int(b["tier"]) <= 0:
+                return False, "Сначала откройте Банк (Tier 1)."
+            max_p = int(BANK_TIERS[int(b["tier"])]["pets"])
+            cur_p = int((await (await conn.execute(
+                "SELECT COUNT(*) FROM user_pets WHERE user_id = ? AND COALESCE(in_bank, 0) = 1", (uid,)
+            )).fetchone())[0] or 0)
+            if cur_p >= max_p:
+                return False, f"Хранилище петов заполнено ({cur_p}/{max_p})."
+            pr = await (await conn.execute(
+                "SELECT p.*, pb.id AS lot_id FROM user_pets p LEFT JOIN plaza_booths pb ON pb.pet_inst_id = p.id "
+                "WHERE p.id = ? AND p.user_id = ?",
+                (inst_id, uid),
+            )).fetchone()
+            if not pr:
+                return False, "Питомец не найден."
+            if int(pr["in_bank"] or 0) == 1:
+                return False, "Питомец уже в Банке."
+            if int(pr["equipped"]) == 1:
+                return False, "Сначала снимите питомца с команды."
+            if pr["lot_id"]:
+                return False, "Сначала снимите питомца со стенда Плазы."
+            await conn.execute("UPDATE user_pets SET in_bank = 1, equipped = 0 WHERE id = ? AND user_id = ?", (inst_id, uid))
+            await conn.commit()
+        return True, "🏦 Питомец перенесён в Банк."
+
+    async def bank_withdraw_pet(self, uid: int, inst_id: int, inv_cap: int = 9999) -> Tuple[bool, str]:
+        async with self.connect() as conn:
+            conn.row_factory = aiosqlite.Row
+            cur_inv = int((await (await conn.execute(
+                "SELECT COUNT(*) FROM user_pets WHERE user_id = ? AND COALESCE(in_bank, 0) = 0", (uid,)
+            )).fetchone())[0] or 0)
+            if cur_inv >= inv_cap:
+                return False, f"Инвентарь полон ({cur_inv}/{inv_cap})."
+            cur = await conn.execute(
+                "UPDATE user_pets SET in_bank = 0 WHERE id = ? AND user_id = ? AND COALESCE(in_bank, 0) = 1",
+                (inst_id, uid),
+            )
+            await conn.commit()
+            if int(cur.rowcount or 0) <= 0:
+                return False, "Питомец не найден в Банке."
+        return True, "🐾 Питомец возвращён в Инвентарь."
+
+    # -------------------- 🤝 РЕФЕРАЛЬНАЯ СИСТЕМА И FRIENDS BOOST (v1.2) --------------------
+
+    async def register_referral(self, uid: int, referrer_id: int) -> bool:
+        """Привязывает нового игрока к пригласившему (с защитой от саморефа)."""
+        uid, referrer_id = int(uid), int(referrer_id)
+        if uid <= 0 or referrer_id <= 0 or uid == referrer_id:
+            return False
+        async with self.connect() as conn:
+            ref_exists = await (await conn.execute("SELECT 1 FROM users WHERE user_id = ?", (referrer_id,))).fetchone()
+            if not ref_exists:
+                return False
+            already = await (await conn.execute("SELECT 1 FROM referrals WHERE referred_id = ?", (uid,))).fetchone()
+            if already:
+                return False
+            await conn.execute(
+                "INSERT INTO referrals (referred_id, referrer_id, activated, created_at) VALUES (?, ?, 0, ?)",
+                (uid, referrer_id, int(time.time())),
+            )
+            await conn.execute("UPDATE users SET referred_by = ? WHERE user_id = ?", (referrer_id, uid))
+            await conn.commit()
+        return True
+
+    async def activate_referral_if_needed(self, uid: int) -> Optional[int]:
+        """Активирует реферала при открытии Forest. Возвращает referrer_id при первой активации."""
+        async with self.connect() as conn:
+            r = await (await conn.execute(
+                "SELECT referrer_id, activated FROM referrals WHERE referred_id = ?", (uid,)
+            )).fetchone()
+            if not r or int(r[1] or 0) == 1:
+                return None
+            referrer_id = int(r[0])
+            await conn.execute("UPDATE referrals SET activated = 1 WHERE referred_id = ?", (uid,))
+            # Бонус другу за старт (+2 500 💎) и пригласившему (+3 000 💎)
+            await conn.execute("UPDATE users SET diamonds = diamonds + 2500 WHERE user_id = ?", (uid,))
+            await conn.execute("UPDATE users SET diamonds = diamonds + 3000 WHERE user_id = ?", (referrer_id,))
+            await conn.commit()
+        await self.log_player(referrer_id, "ref", f"Активирован друг {uid} (+3 000💎)")
+        return referrer_id
+
+    async def get_ref_active_count(self, uid: int) -> int:
+        async with self.connect() as conn:
+            r = await (await conn.execute(
+                "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND activated = 1", (uid,)
+            )).fetchone()
+            return int(r[0] or 0) if r else 0
+
+    async def get_ref_summary(self, uid: int) -> Dict[str, Any]:
+        async with self.connect() as conn:
+            tot = int((await (await conn.execute(
+                "SELECT COUNT(*) FROM referrals WHERE referrer_id = ?", (uid,)
+            )).fetchone())[0] or 0)
+            act = int((await (await conn.execute(
+                "SELECT COUNT(*) FROM referrals WHERE referrer_id = ? AND activated = 1", (uid,)
+            )).fetchone())[0] or 0)
+            ur = await (await conn.execute("SELECT ref_claimed_json FROM users WHERE user_id = ?", (uid,))).fetchone()
+        try:
+            claimed = set(json.loads((ur[0] if ur else "[]") or "[]"))
+        except Exception:
+            claimed = set()
+        boost_pct = min(50, act * 5)
+        return {"total": tot, "active": act, "claimed": claimed, "boost_pct": boost_pct}
+
+    async def claim_ref_milestone(self, uid: int, mkey: str) -> Tuple[bool, str]:
+        spec = next((x for x in REF_MILESTONES if x[0] == mkey), None)
+        if not spec:
+            return False, "Веха не найдена."
+        _, need, title, rew = spec
+        summary = await self.get_ref_summary(uid)
+        if mkey in summary["claimed"]:
+            return False, "Награда уже забрана."
+        if summary["active"] < need:
+            return False, f"Нужно {need} активных друзей (сейчас {summary['active']})."
+
+        claimed = sorted(summary["claimed"] | {mkey})
+        await self.update_user(uid, ref_claimed_json=json.dumps(claimed))
+        parts: List[str] = []
+        if rew.get("gems"):
+            await self.add_currency(uid, diamonds=int(rew["gems"]))
+            parts.append(f"+{int(rew['gems']):,}💎")
+        if rew.get("boost"):
+            bk, bq = rew["boost"]
+            await self.add_boost(uid, bk, int(bq))
+            parts.append(f"+{bq} {BOOSTS_META[bk]['name']}")
+        if rew.get("pet") and rew["pet"] in PETS:
+            _, sn = await self.add_pet(uid, rew["pet"], "normal", enchant="charm")
+            parts.append(f"🤝 {PETS[rew['pet']]['name']} #{sn:04d}")
+        if rew.get("equip_slots"):
+            parts.append("+1 слот команды навсегда")
+        return True, f"🤝 Веха «{title}»: " + ", ".join(parts)
+
+    # -------------------- 🔥 DAILY LOGIN STREAK (7 ДНЕЙ, v1.2) --------------------
+
+    async def get_daily_streak_info(self, uid: int) -> Dict[str, Any]:
+        u = await self.get_user(uid)
+        if not u:
+            return {"day": 0, "can_claim": False, "next_day": 1}
+        cur_day = int(u.get("streak_day") or 0)
+        last_d = str(u.get("streak_last_date") or "")
+        tk = today_key()
+        yk = yesterday_key()
+        if last_d == tk:
+            return {"day": cur_day, "can_claim": False, "next_day": (cur_day % 7) + 1}
+        nxt = (cur_day % 7) + 1 if last_d == yk else 1
+        return {"day": cur_day if last_d == yk else 0, "can_claim": True, "next_day": nxt}
+
+    async def claim_daily_streak(self, uid: int) -> Tuple[bool, str]:
+        info = await self.get_daily_streak_info(uid)
+        if not info["can_claim"]:
+            return False, "Ежедневная награда за сегодня уже получена! Приходите завтра (00:00 UTC)."
+        nxt = int(info["next_day"])
+        spec = DAILY_STREAK_REWARDS[max(0, min(6, nxt - 1))]
+        await self.update_user(uid, streak_day=nxt, streak_last_date=today_key())
+
+        if spec.get("gems"):
+            await self.add_currency(uid, diamonds=int(spec["gems"]))
+        if spec.get("boost"):
+            bk, bq = spec["boost"]
+            await self.add_boost(uid, bk, int(bq))
+        if spec.get("pet") and spec["pet"] in PETS:
+            await self.add_pet(uid, spec["pet"], "normal", enchant="charm")
+        return True, f"🔥 День {nxt}/7 получен: {spec['lbl']}!"
+
+    # -------------------- 🏛 TRADING PLAZA + 📊 RAP (С RAM-КЭШЕМ) --------------------
 
     async def get_pet_rap(self, pet_id: str, tier: str = "normal") -> Optional[int]:
-        """Средняя цена последних 20 сделок на Плазе по `pet_id:tier`."""
         pkey = f"{pet_id}:{tier}"
-        async with aiosqlite.connect(self.path) as conn:
+        now_m = time.monotonic()
+        cached = self._rap_cache.get(pkey)
+        if cached and (now_m - cached[0]) < 20.0:
+            return cached[1]
+        async with self.connect() as conn:
             rows = await (await conn.execute(
                 "SELECT price_gems FROM plaza_rap_log WHERE pet_key = ? ORDER BY id DESC LIMIT 20", (pkey,)
             )).fetchall()
-        if not rows:
-            return None
-        vals = [int(r[0]) for r in rows]
-        return max(1, int(round(sum(vals) / len(vals))))
+        val = max(1, int(round(sum(int(r[0]) for r in rows) / len(rows)))) if rows else None
+        if len(self._rap_cache) > 500:
+            self._rap_cache.clear()
+        self._rap_cache[pkey] = (now_m, val)
+        return val
 
     async def list_plaza_lots(
         self, flt: str = "all", viewer_uid: int = 0, page: int = 0, per: int = 6
@@ -765,7 +1316,7 @@ class Database:
         order_s = "b.price_gems ASC" if flt == "cheap" else "b.id DESC"
         where_s = ("WHERE " + " AND ".join(conds)) if conds else ""
 
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             rows = [dict(r) for r in await (await conn.execute(
                 f"SELECT b.id AS lot_id, b.seller_id, b.pet_inst_id, b.price_gems, b.created_at, "
@@ -787,7 +1338,7 @@ class Database:
         return rows[start : start + per], tot
 
     async def get_plaza_lot(self, lot_id: int) -> Optional[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             r = await (await conn.execute(
                 "SELECT b.id AS lot_id, b.seller_id, b.pet_inst_id, b.price_gems, b.created_at, "
@@ -804,7 +1355,7 @@ class Database:
         price = int(price_gems)
         if price < 100 or price > 500_000_000:
             return False, "Цена должна быть от 100 до 500 000 000 💎."
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             cnt_r = await (await conn.execute("SELECT COUNT(*) FROM plaza_booths WHERE seller_id = ?", (uid,))).fetchone()
             if int(cnt_r[0] or 0) >= config.PLAZA_MAX_LOTS_PER_USER:
@@ -816,6 +1367,8 @@ class Database:
             )).fetchone()
             if not pr:
                 return False, "Питомец не найден."
+            if int(pr["in_bank"] or 0) == 1:
+                return False, "Сначала достаньте питомца из Банка."
             if int(pr["equipped"]) == 1:
                 return False, "Сначала снимите питомца с команды."
             if int(pr["is_locked"]) == 1:
@@ -830,7 +1383,7 @@ class Database:
         return True, f"Выставлено на стенд за {price:,} 💎."
 
     async def cancel_plaza_lot(self, uid: int, lot_id: int) -> Tuple[bool, str]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             cur = await conn.execute("DELETE FROM plaza_booths WHERE id = ? AND seller_id = ?", (lot_id, uid))
             await conn.commit()
             if int(cur.rowcount or 0) > 0:
@@ -839,7 +1392,7 @@ class Database:
 
     async def buy_plaza_lot(self, buyer_uid: int, lot_id: int) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
         now = int(time.time())
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             lot = await (await conn.execute(
                 "SELECT b.id AS lot_id, b.seller_id, b.pet_inst_id, b.price_gems, p.pet_id, p.tier "
@@ -862,7 +1415,7 @@ class Database:
             await conn.execute("DELETE FROM plaza_booths WHERE id = ?", (lot_id,))
             await conn.execute("UPDATE users SET diamonds = diamonds - ? WHERE user_id = ?", (price, buyer_uid))
             await conn.execute("UPDATE users SET diamonds = diamonds + ? WHERE user_id = ?", (payout, seller_id))
-            await conn.execute("UPDATE user_pets SET user_id = ?, equipped = 0 WHERE id = ?", (buyer_uid, int(lot["pet_inst_id"])))
+            await conn.execute("UPDATE user_pets SET user_id = ?, equipped = 0, in_bank = 0 WHERE id = ?", (buyer_uid, int(lot["pet_inst_id"])))
             await conn.execute(
                 "INSERT OR IGNORE INTO pet_collection (user_id, entry_key) VALUES (?, ?)",
                 (buyer_uid, f"{lot['pet_id']}:{lot['tier']}"),
@@ -873,6 +1426,7 @@ class Database:
             )
             await conn.commit()
 
+        self._rap_cache.pop(f"{lot['pet_id']}:{lot['tier']}", None)
         await self.inc_stat_and_quest(buyer_uid, "plaza_deals", 1)
         await self.inc_stat_and_quest(seller_id, "plaza_deals", 1)
         await self.log_player(buyer_uid, "plaza", f"Купил {lot['tier']} {lot['pet_id']} у {seller_id} за {price:,}💎")
@@ -885,39 +1439,37 @@ class Database:
             "tier": str(lot["tier"]),
         }
 
-    # -------------------- 🕵️‍♂️ TRAVELING MERCHANT --------------------
+    # -------------------- 🕵️‍♂️ TRAVELING MERCHANT (РЕБАЛАНС ДЕФИЦИТА ЗЕЛЕК + TECH) --------------------
 
     def _generate_merchant_lots(self) -> List[Dict[str, Any]]:
-        """Генерирует 4 лота Торговца: 2 редких стат-пета (до Golden/Rainbow), пак бустов и топ-лот."""
         mid_pool = [
-            ("domortuus", "golden", 18_000),
-            ("samurai_dragon", "normal", 22_000),
-            ("samurai_dragon", "golden", 52_000),
-            ("rainbow_dragon", "normal", 38_000),
-            ("agony", "normal", 55_000),
-            ("grim_reaper", "normal", 95_000),
+            ("domortuus", "golden", 24_000),
+            ("samurai_dragon", "golden", 68_000),
+            ("rainbow_dragon", "normal", 48_000),
+            ("agony", "normal", 65_000),
+            ("grim_reaper", "normal", 115_000),
+            ("cyborg_dragon", "normal", 190_000),
         ]
         top_pool = [
-            ("phantom_wolf", "normal", 160_000),
-            ("empyrean_dragon", "normal", 290_000),
-            ("empyrean_stallion", "golden", 240_000),
-            ("angelus", "normal", 520_000),
+            ("phantom_wolf", "normal", 210_000),
+            ("empyrean_dragon", "normal", 360_000),
+            ("angelus", "normal", 620_000),
+            ("a36", "normal", 920_000),
+            ("steel_griffin", "golden", 780_000),
         ]
         p1, p2 = random.sample(mid_pool, 2)
         pt = random.choice(top_pool)
         b_pick = random.choice(list(BOOSTS_META.keys()))
-        lots = [
+        return [
             {"slot": 0, "kind": "pet", "pet_id": p1[0], "tier": p1[1], "price": p1[2], "limit": 2},
             {"slot": 1, "kind": "pet", "pet_id": p2[0], "tier": p2[1], "price": p2[2], "limit": 2},
-            {"slot": 2, "kind": "boost", "boost_key": b_pick, "qty": 3, "price": 6_500, "limit": 3},
+            {"slot": 2, "kind": "boost", "boost_key": b_pick, "qty": 2, "price": 25_000, "limit": 1},
             {"slot": 3, "kind": "pet", "pet_id": pt[0], "tier": pt[1], "price": pt[2], "limit": 1},
         ]
-        return lots
 
     async def get_or_spawn_merchant(self, force: bool = False) -> Tuple[Optional[Dict[str, Any]], int]:
-        """Возвращает (активный_визит_или_None, секунд_до_следующего)."""
         now = int(time.time())
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             last = await (await conn.execute("SELECT * FROM merchant_visits ORDER BY id DESC LIMIT 1")).fetchone()
             if not force and last and int(last["active"]) == 1 and int(last["ends_at"]) > now:
@@ -941,7 +1493,7 @@ class Database:
             return None, max(0, next_at - now)
 
     async def get_merchant_user_buys(self, visit_id: int, uid: int) -> Dict[int, int]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             rows = await (await conn.execute(
                 "SELECT slot_idx, qty FROM merchant_buys WHERE visit_id = ? AND user_id = ?", (visit_id, uid)
             )).fetchall()
@@ -949,7 +1501,7 @@ class Database:
 
     async def buy_merchant_lot(self, uid: int, visit_id: int, slot_idx: int) -> Tuple[bool, str]:
         now = int(time.time())
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             v = await (await conn.execute(
                 "SELECT * FROM merchant_visits WHERE id = ? AND active = 1 AND ends_at > ?", (visit_id, now)
@@ -998,10 +1550,9 @@ class Database:
     # -------------------- 🎁 FREE GIFTS --------------------
 
     async def get_free_gifts_state(self, uid: int) -> Tuple[int, Set[int]]:
-        """Возвращает (started_at_сегодня, множество_собранных_подарков)."""
         dkey = today_key()
         now = int(time.time())
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             r = await (await conn.execute(
                 "SELECT started_at, claimed_json FROM free_gifts_daily WHERE day_key = ? AND user_id = ?", (dkey, uid)
             )).fetchone()
@@ -1032,7 +1583,7 @@ class Database:
 
         claimed.add(gift_idx)
         dkey = today_key()
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(
                 "UPDATE free_gifts_daily SET claimed_json = ? WHERE day_key = ? AND user_id = ?",
                 (json.dumps(sorted(claimed)), dkey, uid),
@@ -1044,21 +1595,22 @@ class Database:
             await self.add_boost(uid, random.choice(list(BOOSTS_META.keys())), 1)
 
         huge_note = ""
-        if gift_idx == 6 and random.random() < 0.002:
+        if gift_idx == 6 and random.random() < 0.001:
             _, sn = await self.add_pet(uid, "huge_cat", "normal")
             huge_note = f" + 👑 Huge Cat #{sn:04d}!"
             await self.log_player(uid, "huge", f"Выбил Huge Cat #{sn:04d} из Free Gift #6")
-        return True, f"🎁 Подарок #{gift_idx}: +{rew_g:,}💎, +{rew_b} буст{huge_note}"
+        b_note = f", +{rew_b} буст" if rew_b > 0 else ""
+        return True, f"🎁 Подарок #{gift_idx}: +{rew_g:,}💎{b_note}{huge_note}"
 
     # -------------------- БУСТЫ --------------------
 
     async def get_boosts(self, uid: int) -> Dict[str, Dict[str, int]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             rows = await (await conn.execute("SELECT boost_key, qty, active_until FROM user_boosts WHERE user_id = ?", (uid,))).fetchall()
         return {str(r[0]): {"qty": int(r[1] or 0), "active_until": int(r[2] or 0)} for r in rows}
 
     async def add_boost(self, uid: int, boost_key: str, delta: int = 1) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(
                 "INSERT INTO user_boosts (user_id, boost_key, qty, active_until) VALUES (?, ?, MAX(0, ?), 0) "
                 "ON CONFLICT(user_id, boost_key) DO UPDATE SET qty = MAX(0, qty + ?)",
@@ -1068,7 +1620,7 @@ class Database:
 
     async def activate_boost(self, uid: int, boost_key: str, dur_sec: int) -> Tuple[bool, str]:
         now = int(time.time())
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             r = await (await conn.execute("SELECT qty, active_until FROM user_boosts WHERE user_id = ? AND boost_key = ?", (uid, boost_key))).fetchone()
             if not r or int(r[0] or 0) <= 0:
                 return False, "У вас нет этого буста."
@@ -1081,7 +1633,7 @@ class Database:
 
     async def get_active_server_boss(self) -> Optional[Dict[str, Any]]:
         now = int(time.time())
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             r = await (await conn.execute(
                 "SELECT * FROM server_boss WHERE active = 1 AND cur_hp > 0 AND expires_at > ? ORDER BY id DESC LIMIT 1",
@@ -1091,7 +1643,7 @@ class Database:
 
     async def spawn_server_boss(self, name: str, max_hp: int, reward_gems: int = 8_000, huge_id: str = "huge_cat", dur_min: int = 30) -> int:
         now = int(time.time())
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute("UPDATE server_boss SET active = 0 WHERE active = 1")
             cur = await conn.execute(
                 "INSERT INTO server_boss (name, max_hp, cur_hp, reward_gems, huge_id, active, expires_at, created_at) "
@@ -1103,7 +1655,7 @@ class Database:
             return bid
 
     async def get_server_boss_top(self, boss_id: int, limit: int = 5) -> List[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             rows = await (await conn.execute(
                 "SELECT h.user_id, h.damage, h.last_hit_at, u.full_name "
@@ -1113,13 +1665,13 @@ class Database:
             )).fetchall()
             return [dict(r) for r in rows]
 
-    # -------------------- ПРОМОКОДЫ, ТОПЫ И ЛОГИ --------------------
+    # -------------------- ПРОМОКОДЫ, ТОПЫ (С RAM-КЭШЕМ) И ЛОГИ --------------------
 
     async def redeem_promo(self, uid: int, code: str) -> Tuple[bool, str]:
         clean = (code or "").strip().upper()
         if not clean:
             return False, "Введите промокод."
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             p = await (await conn.execute("SELECT * FROM promo_codes WHERE UPPER(code) = ? AND active = 1", (clean,))).fetchone()
             if not p:
@@ -1138,6 +1690,9 @@ class Database:
             elif kind == "fantasy_coins":
                 await conn.execute("UPDATE users SET fantasy_coins = fantasy_coins + ? WHERE user_id = ?", (val, uid))
                 lbl = f"+{val:,} 🌟"
+            elif kind == "tech_coins":
+                await conn.execute("UPDATE users SET tech_coins = tech_coins + ? WHERE user_id = ?", (val, uid))
+                lbl = f"+{val:,} ⚙️"
             else:
                 await conn.execute("UPDATE users SET diamonds = diamonds + ? WHERE user_id = ?", (val, uid))
                 lbl = f"+{val:,} 💎"
@@ -1145,7 +1700,7 @@ class Database:
             return True, f"Промокод {p['code']}: {lbl}"
 
     async def create_promo(self, code: str, kind: str, val: int, max_uses: int = 0) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(
                 "INSERT OR REPLACE INTO promo_codes (code, rew_kind, rew_val, max_uses, used_count, active) VALUES (?, ?, ?, ?, 0, 1)",
                 (code.strip().upper(), kind, int(val), int(max_uses)),
@@ -1153,22 +1708,27 @@ class Database:
             await conn.commit()
 
     async def toggle_promo(self, code: str) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute("UPDATE promo_codes SET active = CASE WHEN active = 1 THEN 0 ELSE 1 END WHERE code = ?", (code,))
             await conn.commit()
 
     async def delete_promo(self, code: str) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute("DELETE FROM promo_codes WHERE code = ?", (code,))
             await conn.commit()
 
     async def list_promos(self) -> List[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             return [dict(r) for r in await (await conn.execute("SELECT * FROM promo_codes ORDER BY code ASC")).fetchall()]
 
     async def get_top_users(self, mode: str = "coins", limit: int = 10) -> List[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        ckey = (str(mode), int(limit))
+        now_m = time.monotonic()
+        cached = self._top_cache.get(ckey)
+        if cached and (now_m - cached[0]) < 15.0:
+            return cached[1]
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             if mode == "huges":
                 rows = await (await conn.execute(
@@ -1180,22 +1740,26 @@ class Database:
                     """,
                     (limit,),
                 )).fetchall()
-                return [dict(r) for r in rows]
-            col_map = {
-                "coins": "coins",
-                "diamonds": "diamonds",
-                "power": "team_power_cached",
-                "fantasy": "fantasy_coins",
-            }
-            col = col_map.get(mode, "coins")
-            rows = await (await conn.execute(
-                f"SELECT user_id, full_name, gamepasses_json, {col} AS val FROM users WHERE is_banned = 0 ORDER BY {col} DESC LIMIT ?",
-                (limit,),
-            )).fetchall()
-            return [dict(r) for r in rows]
+                res = [dict(r) for r in rows]
+            else:
+                col_map = {
+                    "coins": "coins",
+                    "diamonds": "diamonds",
+                    "power": "team_power_cached",
+                    "fantasy": "fantasy_coins",
+                    "tech": "tech_coins",
+                }
+                col = col_map.get(mode, "coins")
+                rows = await (await conn.execute(
+                    f"SELECT user_id, full_name, gamepasses_json, {col} AS val FROM users WHERE is_banned = 0 ORDER BY {col} DESC LIMIT ?",
+                    (limit,),
+                )).fetchall()
+                res = [dict(r) for r in rows]
+        self._top_cache[ckey] = (now_m, res)
+        return res
 
     async def log_admin(self, admin_id: int, action: str) -> None:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             await conn.execute(
                 "INSERT INTO admin_logs (admin_id, action, created_at) VALUES (?, ?, ?)",
                 (admin_id, action[:240], int(time.time())),
@@ -1204,28 +1768,138 @@ class Database:
             await conn.commit()
 
     async def get_admin_logs(self, limit: int = 15) -> List[Dict[str, Any]]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             conn.row_factory = aiosqlite.Row
             return [dict(r) for r in await (await conn.execute("SELECT * FROM admin_logs ORDER BY id DESC LIMIT ?", (limit,))).fetchall()]
 
     async def get_all_active_uids(self) -> List[int]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             rows = await (await conn.execute("SELECT user_id FROM users WHERE is_banned = 0")).fetchall()
             return [int(r[0]) for r in rows]
 
     async def get_global_stats(self) -> Dict[str, int]:
-        async with aiosqlite.connect(self.path) as conn:
+        async with self.connect() as conn:
             u_cnt = (await (await conn.execute("SELECT COUNT(*) FROM users")).fetchone())[0]
             p_cnt = (await (await conn.execute("SELECT COUNT(*) FROM user_pets")).fetchone())[0]
             h_cnt = (await (await conn.execute("SELECT COUNT(*) FROM user_pets WHERE pet_id LIKE 'huge_%'")).fetchone())[0]
             f_cnt = (await (await conn.execute("SELECT COUNT(*) FROM users WHERE fantasy_unlocked = 1")).fetchone())[0]
+            t_cnt = (await (await conn.execute("SELECT COUNT(*) FROM users WHERE tech_unlocked = 1")).fetchone())[0]
             l_cnt = (await (await conn.execute("SELECT COUNT(*) FROM plaza_booths")).fetchone())[0]
+            d_cnt = (await (await conn.execute("SELECT COUNT(*) FROM dm_queue")).fetchone())[0]
         return {
             "users": int(u_cnt or 0),
             "pets": int(p_cnt or 0),
             "huges": int(h_cnt or 0),
             "fantasy_users": int(f_cnt or 0),
+            "tech_users": int(t_cnt or 0),
             "plaza_lots": int(l_cnt or 0),
+            "dm_jobs": int(d_cnt or 0),
+        }
+
+
+    # -------------------- ⚡ v1.2+ MEGA ADMIN ABUSE И МОДЕРАЦИЯ --------------------
+
+    async def finish_all_dm_jobs(self) -> int:
+        """Мгновенно завершает таймеры всех текущих слотов Dark Matter на сервере."""
+        now = int(time.time())
+        async with self.connect() as conn:
+            cur = await conn.execute("UPDATE dm_queue SET finish_at = ? WHERE finish_at > ?", (now, now))
+            await conn.commit()
+            return int(cur.rowcount or 0)
+
+    async def finish_user_dm_jobs(self, uid: int) -> int:
+        """Мгновенно завершает очередь Dark Matter конкретного игрока."""
+        now = int(time.time())
+        async with self.connect() as conn:
+            cur = await conn.execute("UPDATE dm_queue SET finish_at = ? WHERE user_id = ? AND finish_at > ?", (now, uid, now))
+            await conn.commit()
+            return int(cur.rowcount or 0)
+
+    async def reset_all_boss_cds(self) -> int:
+        """Сбрасывает таймеры респавна всех Босс-сундуков у всех игроков."""
+        async with self.connect() as conn:
+            cur = await conn.execute("UPDATE users SET boss_cd_json = '{}' WHERE boss_cd_json != '{}'")
+            await conn.commit()
+            return int(cur.rowcount or 0)
+
+    async def reset_user_cds(self, uid: int) -> None:
+        """Сбрасывает все КД конкретного игрока (боссы, ранг-сундук, VIP-сундук)."""
+        async with self.connect() as conn:
+            await conn.execute(
+                "UPDATE users SET boss_cd_json = '{}', last_rank_claim = 0, last_vip_claim = 0 WHERE user_id = ?",
+                (uid,),
+            )
+            await conn.commit()
+
+    async def admin_force_cancel_plaza_lot(self, lot_id: int) -> Tuple[bool, str]:
+        """Принудительно снимает любой лот с Trading Plaza (модерация)."""
+        async with self.connect() as conn:
+            cur = await conn.execute("DELETE FROM plaza_booths WHERE id = ?", (int(lot_id),))
+            await conn.commit()
+            if int(cur.rowcount or 0) > 0:
+                return True, f"Лот #{lot_id} принудительно снят со стенда."
+            return False, "Лот не найден."
+
+    async def admin_force_delete_pet(self, uid: int, inst_id: int) -> bool:
+        """Принудительно удаляет питомца игрока (даже если надет, под замком или в Банке)."""
+        async with self.connect() as conn:
+            await conn.execute("DELETE FROM plaza_booths WHERE pet_inst_id = ?", (int(inst_id),))
+            cur = await conn.execute("DELETE FROM user_pets WHERE id = ? AND user_id = ?", (int(inst_id), int(uid)))
+            await conn.commit()
+            return int(cur.rowcount or 0) > 0
+
+    async def spawn_vip_merchant(self, disc_pct: int = 50) -> Dict[str, Any]:
+        """Призывает усиленного VIP-Торговца со скидкой 50% и топовыми лотами на 15 мин."""
+        now = int(time.time())
+        lots = self._generate_merchant_lots()
+        factor = max(0.2, 1.0 - disc_pct / 100.0)
+        for lot in lots:
+            lot["price"] = max(1000, int(round(int(lot["price"]) * factor)))
+            lot["limit"] = max(2, int(lot["limit"]))
+        async with self.connect() as conn:
+            await conn.execute("UPDATE merchant_visits SET active = 0 WHERE active = 1")
+            cur = await conn.execute(
+                "INSERT INTO merchant_visits (starts_at, ends_at, lots_json, active) VALUES (?, ?, ?, 1)",
+                (now, now + 900, json.dumps(lots, ensure_ascii=False)),
+            )
+            vid = int(cur.lastrowid)
+            await conn.commit()
+        return {"id": vid, "starts_at": now, "ends_at": now + 900, "lots": lots, "active": 1}
+
+    async def close_merchant(self) -> None:
+        async with self.connect() as conn:
+            await conn.execute("UPDATE merchant_visits SET active = 0 WHERE active = 1")
+            await conn.commit()
+
+    async def kill_active_server_boss(self) -> bool:
+        async with self.connect() as conn:
+            cur = await conn.execute("UPDATE server_boss SET cur_hp = 0, active = 0 WHERE active = 1")
+            await conn.commit()
+            return int(cur.rowcount or 0) > 0
+
+    async def get_economy_snapshot(self) -> Dict[str, Any]:
+        """Сводка всей экономики сервера для Админки."""
+        async with self.connect() as conn:
+            r = await (await conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(coins), 0), COALESCE(SUM(fantasy_coins), 0), "
+                "COALESCE(SUM(tech_coins), 0), COALESCE(SUM(diamonds), 0) FROM users WHERE is_banned = 0"
+            )).fetchone()
+            bg = int((await (await conn.execute("SELECT COALESCE(SUM(gems), 0) FROM user_banks")).fetchone())[0] or 0)
+            bp = int((await (await conn.execute("SELECT COUNT(*) FROM user_pets WHERE COALESCE(in_bank, 0) = 1")).fetchone())[0] or 0)
+            dm_pets = int((await (await conn.execute("SELECT COUNT(*) FROM user_pets WHERE tier = 'dark_matter'")).fetchone())[0] or 0)
+            huge_rows = await (await conn.execute(
+                "SELECT pet_id, COUNT(*) FROM user_pets WHERE pet_id LIKE 'huge_%' GROUP BY pet_id ORDER BY COUNT(*) DESC"
+            )).fetchall()
+        return {
+            "users": int(r[0] or 0),
+            "coins": int(r[1] or 0),
+            "fcoins": int(r[2] or 0),
+            "tcoins": int(r[3] or 0),
+            "gems_hand": int(r[4] or 0),
+            "gems_bank": bg,
+            "pets_bank": bp,
+            "dm_pets": dm_pets,
+            "huges_breakdown": [(str(x[0]), int(x[1])) for x in huge_rows],
         }
 
 
