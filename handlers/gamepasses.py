@@ -1,4 +1,4 @@
-"""Магазин PSX v1.1: 11 Геймпассов (новые цены в 💎) и 4 волны Exclusive Shop (12 петов)."""
+"""Магазин PSX v1.2: 13 Геймпассов (+ Magic Eggs / Super Magnet) и 5 волн Exclusive Shop (14 петов)."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ async def render_gamepasses_shop(target: Union[Message, CallbackQuery], uid: int
         blk_paragraph(rt_bold(f"🛒 Магазин | Геймпассы ({len(owned)}/{len(GP_KEYS)})")),
         blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])} | Оплата за ⭐ Stars или 💎"),
         blk_buttons([
-            btn_cb("🎫 Геймпассы", "shop:tab:gp:0", style="primary"),
+            btn_cb(f"🎫 Геймпассы ({len(GP_KEYS)})", "shop:tab:gp:0", style="primary"),
             btn_cb(f"🩷 Exclusive Shop ({len(EX_KEYS)})", "shop:tab:ex:0"),
         ]),
         blk_table(t_rows, headers=["Геймпасс", "Цена (⭐ / 💎)"]),
@@ -149,10 +149,10 @@ async def render_exclusive_shop(target: Union[Message, CallbackQuery], uid: int,
         nav.append(btn_cb("➡️", f"shop:tab:ex:{page + 1}"))
 
     blocks: List[Dict[str, Any]] = [
-        blk_paragraph(rt_bold("🛒 Exclusive Shop 2021 (Волны 1-4)")),
+        blk_paragraph(rt_bold("🛒 Exclusive Shop (Волны 1-5)")),
         blk_paragraph(f"Баланс: 💎 {fmt_num(u['diamonds'])} | Покупка за 💎 открывается по мере прогресса биомов"),
         blk_buttons([
-            btn_cb("🎫 Геймпассы", "shop:tab:gp:0"),
+            btn_cb(f"🎫 Геймпассы ({len(GP_KEYS)})", "shop:tab:gp:0"),
             btn_cb(f"🩷 Exclusive Shop ({len(EX_KEYS)})", "shop:tab:ex:0", style="danger"),
         ]),
         blk_table(t_rows, headers=["Питомец (Сила)", "Волна", "Цена (⭐ / 💎)"]),
@@ -177,7 +177,7 @@ async def render_exclusive_detail(target: Union[Message, CallbackQuery], uid: in
 
     rows = [
         [rt_bold("Питомец"), f"🩷 {m['ico']} {m['name']} ({m['wave']})"],
-        [rt_bold("Фикс. сила"), f"{base_pw} (без скейлинга, 2021)"],
+        [rt_bold("Фикс. сила"), base_pw],
         [rt_bold("Родные чары"), ench_s],
         [rt_bold("Exist"), f"{ex_cnt:,}"],
         [rt_bold("Stars"), f"⭐ {m['stars']} Telegram Stars (доступно сразу)"],

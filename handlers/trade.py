@@ -1,4 +1,4 @@
-"""Безопасный P2P-трейд v1.1 + обработка кнопки главного меню «🏛 Плаза и Трейд»."""
+"""Безопасный P2P-трейд v1.2 + обработка кнопки главного меню «🏛 Плаза и Трейд»."""
 
 from __future__ import annotations
 
@@ -14,7 +14,14 @@ from aiogram.types import CallbackQuery, Message
 
 from data_world import PETS, fmt_num, fmt_pet_power_display
 from database import db
-from engine import calc_pet_power, calc_top4_stat_avg, fmt_pet_name, sync_team_power_cache, touch_player
+from engine import (
+    calc_pet_power,
+    calc_top4_stat_avg,
+    fmt_pet_name,
+    get_user_power_cap,
+    sync_team_power_cache,
+    touch_player,
+)
 from rich_ui import blk_buttons, blk_paragraph, blk_table, btn_cb, rt_bold, rt_italic, send_rich_screen
 
 router = Router()
@@ -67,7 +74,7 @@ async def render_trade_hub(target: Union[Message, CallbackQuery], uid: int) -> N
 
     blocks: List[Dict[str, Any]] = [
         blk_paragraph(rt_bold("🤝 P2P Трейд")),
-        blk_paragraph(rt_italic("Прямой обмен питомцами и гемами. Надетые, под замком и выставленные на Плазе петы скрыты.")),
+        blk_paragraph(rt_italic("Прямой обмен питомцами и гемами. Надетые, под замком, в Банке и на Плазе петы скрыты.")),
         blk_table(t_rows, headers=["ID", "Партнёр", "Статус"]),
         *btn_rows,
         blk_buttons([
@@ -135,14 +142,16 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
     if not tr or s == 0:
         await render_trade_hub(target, uid)
         return
+    u = await db.get_user(uid)
+    cap = get_user_power_cap(u)
     chosen: List[int] = tr["p1"] if s == 1 else tr["p2"]
     all_pets = await db.get_pets(uid)
-    top4_avg = calc_top4_stat_avg(all_pets)
+    top4_avg = calc_top4_stat_avg(all_pets, power_cap=cap)
     avail = [
         p for p in all_pets
-        if int(p["equipped"]) == 0 and int(p["is_locked"]) == 0 and not p.get("plaza_lot_id")
+        if int(p["equipped"]) == 0 and int(p["is_locked"]) == 0 and not p.get("plaza_lot_id") and int(p.get("in_bank") or 0) == 0
     ]
-    avail.sort(key=lambda p: calc_pet_power(p, top4_avg), reverse=True)
+    avail.sort(key=lambda p: calc_pet_power(p, top4_avg, power_cap=cap), reverse=True)
 
     per = 7
     tp = max(1, (len(avail) + per - 1) // per)
@@ -155,7 +164,7 @@ async def render_trade_pet_picker(target: Union[Message, CallbackQuery], uid: in
     for p in chunk:
         iid = int(p["id"])
         is_sel = iid in chosen
-        pw = calc_pet_power(p, top4_avg)
+        pw = calc_pet_power(p, top4_avg, power_cap=cap)
         t_rows.append([rt_bold(f"{'☑️ ' if is_sel else '⬜ '}{fmt_pet_name(p)}"), (fmt_pet_power_display(p["pet_id"], pw), "right")])
         pm = PETS.get(p["pet_id"], {"name": p["pet_id"]})
         buf.append(btn_cb(f"{'☑️' if is_sel else '+'} {pm['name'][:10]}", f"tr:tp:{tid}:{iid}:{page}", style="success" if is_sel else None))
